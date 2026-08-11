@@ -33,6 +33,26 @@ Add `-y` (or `-Yes` on Windows) to skip every prompt.
 
 ---
 
+## See it run
+
+<!--
+  Drop a recording in docs/media/ and uncomment the line below.
+  docs/media/README.md has the asciinema and screenshot recipes.
+-->
+<!-- <div align="center"><img src="docs/media/install.gif" alt="The installer running end to end" width="720"></div> -->
+
+> **Recording wanted.** `docs/media/` ships empty on purpose — a demo is
+> worth more from someone who has actually run this on their own hardware
+> than from a staged capture. If you record one, a PR is welcome.
+>
+> Wanted: `install.gif`, plus `wazuh-dashboard.png`, `thehive-case.png`,
+> `grafana-overview.png` and `shuffle-workflow.png`.
+> [docs/media/README.md](docs/media/README.md) has the asciinema recipe, the
+> sizing conventions, and the redaction checklist — the installer prints real
+> credentials to the terminal, so read that before publishing anything.
+
+---
+
 ## Contents
 
 - [What you get](#what-you-get)
