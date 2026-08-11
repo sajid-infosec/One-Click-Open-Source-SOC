@@ -1,0 +1,24 @@
+<!--
+  Custom Wazuh decoders - One Click Open Source SOC
+
+  Mounted at /var/ossec/etc/decoders. Add decoders here for log sources
+  Wazuh does not parse out of the box. Keep them versioned alongside the
+  rules that depend on them, so a rule and its decoder move together.
+
+  Test with:
+      docker exec -it soc-wazuh-manager /var/ossec/bin/wazuh-logtest
+
+  The example below is commented out on purpose - an empty decoder file is
+  valid, and shipping a decoder nobody asked for is how rulesets rot.
+-->
+<!--
+<decoder name="oneclick-example">
+  <program_name>my-application</program_name>
+</decoder>
+
+<decoder name="oneclick-example-fields">
+  <parent>oneclick-example</parent>
+  <regex offset="after_parent">^user=(\S+) action=(\S+) src=(\S+)</regex>
+  <order>user,action,srcip</order>
+</decoder>
+-->

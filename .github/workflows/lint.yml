@@ -1,0 +1,117 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y shellcheck
+
+      - name: Lint shell scripts
+        run: |
+          shellcheck --version
+          shellcheck -x -S warning \
+            install.sh \
+            install-macos.sh \
+            lib/*.sh \
+            linux/*.sh \
+            scripts/*.sh
+
+  compose:
+    name: compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Seed a throwaway .env
+        run: |
+          cp .env.example .env
+          # Replace every CHANGE_ME so interpolation has something to work
+          # with. These never leave the runner.
+          sed -i "s/CHANGE_ME_40_CHARS/$(openssl rand -hex 20)/g" .env
+          sed -i "s/CHANGE_ME/$(openssl rand -hex 12)/g" .env
+
+      - name: Validate the full profile
+        working-directory: docker
+        run: docker compose --env-file ../.env --profile full config -q
+
+      - name: Validate the core profile
+        working-directory: docker
+        run: docker compose --env-file ../.env config -q
+
+      - name: Confirm no image tag is unpinned
+        working-directory: docker
+        run: |
+          # Shuffle publishes no version tags, and there is no official
+          # OISF Suricata image. Everything else must be pinned.
+          bad=$(docker compose --env-file ../.env --profile full config \
+                | grep -E '^\s+image:' \
+                | grep -E ':latest$' \
+                | grep -Ev 'shuffle|suricata' || true)
+          if [ -n "$bad" ]; then
+            echo "Unpinned images found:"; echo "$bad"; exit 1
+          fi
+          echo "All images pinned (Shuffle excepted by design)."
+
+  powershell:
+    name: powershell parse
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse-check the installer and scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in @('install-windows.ps1', 'scripts/status.ps1')) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file), [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              Write-Host "FAIL $file" -ForegroundColor Red
+              $errors | ForEach-Object { Write-Host "  $_" }
+              $failed = $true
+            } else {
+              Write-Host "ok   $file"
+            }
+          }
+          if ($failed) { exit 1 }
+
+  yaml-json:
+    name: yaml and json
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check every YAML and JSON file parses
+        run: |
+          python3 - <<'PY'
+          import json, sys, pathlib, yaml
+          bad = []
+          for p in pathlib.Path('.').rglob('*'):
+              if '.git/' in str(p):
+                  continue
+              try:
+                  if p.suffix in ('.yml', '.yaml'):
+                      # The compose file uses ${VAR} interpolation, which is
+                      # valid YAML, so a plain safe_load is the right check.
+                      yaml.safe_load(p.read_text())
+                  elif p.suffix == '.json':
+                      json.loads(p.read_text())
+                  elif p.name.endswith('.json.template'):
+                      json.loads(p.read_text())
+              except Exception as e:
+                  bad.append(f"{p}: {e}")
+          if bad:
+              print("\n".join(bad)); sys.exit(1)
+          print("all YAML and JSON parse")
+          PY

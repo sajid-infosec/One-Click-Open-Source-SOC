@@ -1,0 +1,43 @@
+MIT License
+
+Copyright (c) 2026 One Click Open Source SOC contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+This project is an installer and configuration layer. It bundles no third
+party source code, but it deploys the following, each under its own licence:
+
+  Wazuh          GPLv2        https://github.com/wazuh/wazuh
+  Suricata       GPLv2        https://github.com/OISF/suricata
+  TheHive        AGPLv3       https://github.com/TheHive-Project/TheHive
+  Cortex         AGPLv3       https://github.com/TheHive-Project/Cortex
+  MISP           AGPLv3       https://github.com/MISP/MISP
+  Shuffle        AGPLv3       https://github.com/Shuffle/Shuffle
+  Grafana        AGPLv3       https://github.com/grafana/grafana
+  Keycloak       Apache-2.0   https://github.com/keycloak/keycloak
+  Cassandra      Apache-2.0   https://github.com/apache/cassandra
+  OpenSearch     Apache-2.0   https://github.com/opensearch-project/OpenSearch
+  Elasticsearch  SSPL/ELv2    https://github.com/elastic/elasticsearch
+
+Elasticsearch is dual-licensed under SSPL and the Elastic License 2.0, which
+are source-available rather than OSI-approved open source. It is included
+because Cortex 4.x requires Elasticsearch 8 and does not support OpenSearch.
+If that matters for your use, docs/production-notes.md covers the options.

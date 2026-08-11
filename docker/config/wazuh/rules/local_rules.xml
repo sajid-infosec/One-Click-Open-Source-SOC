@@ -1,0 +1,75 @@
+<!--
+  Custom Wazuh rules - One Click Open Source SOC
+  ================================================================
+  This directory is mounted into the manager at /var/ossec/etc/rules.
+  It is the detection-as-code surface of this lab: edit here, commit to
+  Git, restart the manager. Nothing is authored in a web UI, so every
+  detection has an author, a reason and a rollback.
+
+  Rule IDs 100000+ are reserved for local rules by Wazuh convention.
+
+  Reload after editing:
+      docker exec soc-wazuh-manager /var/ossec/bin/wazuh-control restart
+  Test a log line against the ruleset:
+      docker exec -it soc-wazuh-manager /var/ossec/bin/wazuh-logtest
+-->
+<group name="local,oneclick_soc,">
+
+  <!-- ==================================================================
+       Deliberately small. Ten precise detections beat five hundred
+       default ones you have trained your analysts to ignore.
+       Add rules as you understand your own noise, not before.
+       ================================================================== -->
+
+  <rule id="100001" level="10">
+    <if_sid>5716</if_sid>
+    <match>Failed password</match>
+    <same_source_ip />
+    <description>SSH: repeated authentication failures from the same source</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,pci_dss_10.2.4,</group>
+  </rule>
+
+  <rule id="100002" level="12">
+    <if_sid>5715</if_sid>
+    <field name="srcip" negate="yes">^10\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[01])\.</field>
+    <description>SSH: successful login from a non-RFC1918 address</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,</group>
+  </rule>
+
+  <!-- File integrity monitoring on paths that should never change quietly. -->
+  <rule id="100010" level="12">
+    <if_sid>550,554</if_sid>
+    <field name="file">/etc/(passwd|shadow|sudoers|ssh/sshd_config)$</field>
+    <description>FIM: change to a critical system file ($(file))</description>
+    <mitre>
+      <id>T1098</id>
+      <id>T1546</id>
+    </mitre>
+    <group>syscheck,pci_dss_11.5,</group>
+  </rule>
+
+  <!-- ==================================================================
+       Threat-intel correlation. The CDB list is populated from MISP by
+       scripts/sync-misp-to-wazuh.sh.
+
+       Note the level: 10, not 15. Low-confidence intel enriches a case.
+       It does not, on its own, trigger an automated block. That
+       distinction is the difference between a SOC and a false-positive
+       generator.
+       ================================================================== -->
+  <rule id="100020" level="10">
+    <list field="srcip" lookup="address_match_key">etc/lists/misp-ioc-ip</list>
+    <description>Threat intel: source IP appears in a MISP IOC list</description>
+    <mitre>
+      <id>T1071</id>
+    </mitre>
+    <group>threat_intel,</group>
+  </rule>
+
+</group>

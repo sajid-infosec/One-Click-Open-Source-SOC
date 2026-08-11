@@ -1,0 +1,225 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 0,
+  "title": "SOC Overview",
+  "uid": "soc-overview",
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "tags": ["soc", "wazuh"],
+  "description": "Health and volume, not hunting. This board answers 'is the SOC alive and is the queue survivable', which is the question management actually asks.",
+  "templating": {
+    "list": [
+      {
+        "name": "min_level",
+        "label": "Minimum rule level",
+        "type": "custom",
+        "query": "0,5,7,10,12,15",
+        "current": { "text": "7", "value": "7" },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Volume",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Alerts (selected range)",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 1 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto",
+        "colorMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=$min_level",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Level 12+ (high severity)",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 1 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 25 },
+              { "color": "red", "value": 100 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=12",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Reporting agents",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 1 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "*",
+          "metrics": [{ "id": "1", "type": "cardinality", "field": "agent.id" }],
+          "bucketAggs": [],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Distinct rules fired",
+      "description": "A number that keeps climbing usually means tuning debt, not better coverage.",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 1 },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=$min_level",
+          "metrics": [{ "id": "1", "type": "cardinality", "field": "rule.id" }],
+          "bucketAggs": [],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Alert volume over time",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 6 },
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 60, "lineWidth": 0 } },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=$min_level",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [
+            {
+              "id": "2",
+              "type": "date_histogram",
+              "field": "timestamp",
+              "settings": { "interval": "auto", "min_doc_count": "0" }
+            }
+          ],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Where the noise is",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "barchart",
+      "title": "Top 10 rules by volume",
+      "description": "Your tuning backlog, ordered. Work top-down.",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=$min_level",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [
+            {
+              "id": "2",
+              "type": "terms",
+              "field": "rule.description",
+              "settings": { "size": "10", "order": "desc", "orderBy": "_count", "min_doc_count": "1" }
+            }
+          ],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "piechart",
+      "title": "MITRE ATT&CK tactics",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 16 },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "values": ["value"] } },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.mitre.tactic:*",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [
+            {
+              "id": "2",
+              "type": "terms",
+              "field": "rule.mitre.tactic",
+              "settings": { "size": "12", "order": "desc", "orderBy": "_count", "min_doc_count": "1" }
+            }
+          ],
+          "timeField": "timestamp"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Noisiest agents",
+      "datasource": { "type": "grafana-opensearch-datasource", "uid": "wazuh-indexer" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "rule.level:>=$min_level",
+          "metrics": [{ "id": "1", "type": "count" }],
+          "bucketAggs": [
+            {
+              "id": "2",
+              "type": "terms",
+              "field": "agent.name",
+              "settings": { "size": "15", "order": "desc", "orderBy": "_count", "min_doc_count": "1" }
+            }
+          ],
+          "timeField": "timestamp"
+        }
+      ]
+    }
+  ]
+}

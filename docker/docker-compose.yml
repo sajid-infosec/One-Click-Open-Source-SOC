@@ -1,0 +1,545 @@
+# ===========================================================================
+# One Click Open Source SOC - full stack
+#
+# Profiles:
+#   (none)          Wazuh + TheHive + Cortex + MISP and their dependencies.
+#                   This is the "core" tier and starts with a bare `up -d`.
+#   full            Everything, including Shuffle, Grafana, Keycloak, Suricata.
+#   soar/viz/sso/ids
+#                   Individual add-ons, to grow the lab one piece at a time.
+#
+# Every image tag comes from ../.env so you can bump a single component
+# without editing this file. See docs/versions.md before you do.
+# ===========================================================================
+
+name: ${COMPOSE_PROJECT_NAME:-soc}
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "3"
+
+networks:
+  soc:
+    name: ${SOC_NETWORK:-soc-net}
+    driver: bridge
+
+volumes:
+  wazuh_api_configuration:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:
+  wazuh_var_multigroups:
+  wazuh_integrations:
+  wazuh_active_response:
+  wazuh_agentless:
+  wazuh_wodles:
+  filebeat_etc:
+  filebeat_var:
+  wazuh_indexer_data:
+  wazuh_dashboard_config:
+  wazuh_dashboard_custom:
+  cassandra_data:
+  elasticsearch_data:
+  thehive_data:
+  thehive_index:
+  cortex_data:
+  misp_db:
+  misp_files:
+  misp_logs:
+  misp_config:
+  misp_gnupg:
+  shuffle_db:
+  shuffle_apps:
+  shuffle_files:
+  grafana_data:
+  keycloak_db:
+  suricata_logs:
+
+services:
+
+  # =========================================================================
+  # 1. COLLECTION + DETECTION - Wazuh
+  # =========================================================================
+
+  wazuh.manager:
+    <<: [*restart, *logging]
+    image: wazuh/wazuh-manager:${WAZUH_VERSION:-4.14.7}
+    hostname: wazuh.manager
+    container_name: soc-wazuh-manager
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 655360, hard: 655360 }
+    ports:
+      - "${WAZUH_AGENT_PORT:-1514}:1514"      # agent event channel
+      - "${WAZUH_ENROLL_PORT:-1515}:1515"     # agent enrollment
+      - "${WAZUH_SYSLOG_PORT:-514}:514/udp"   # syslog from pfSense and friends
+      - "${WAZUH_API_PORT:-55000}:55000"      # REST API
+    environment:
+      INDEXER_URL: https://wazuh.indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
+      SSL_KEY: /etc/ssl/filebeat.key
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD}
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - wazuh_active_response:/var/ossec/active-response/bin
+      - wazuh_agentless:/var/ossec/agentless
+      - wazuh_wodles:/var/ossec/wodles
+      - filebeat_etc:/etc/filebeat
+      - filebeat_var:/var/lib/filebeat
+      # Detection-as-code: custom rules and decoders live in Git, not in a
+      # web UI. Edit here, commit, restart the manager.
+      - ./config/wazuh/rules:/var/ossec/etc/rules
+      - ./config/wazuh/decoders:/var/ossec/etc/decoders
+      - ./config/wazuh_indexer_ssl_certs/root-ca-manager.pem:/etc/ssl/root-ca.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/wazuh.manager.pem:/etc/ssl/filebeat.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/wazuh.manager-key.pem:/etc/ssl/filebeat.key:ro
+    networks: [soc]
+
+  wazuh.indexer:
+    <<: [*restart, *logging]
+    image: wazuh/wazuh-indexer:${WAZUH_VERSION:-4.14.7}
+    hostname: wazuh.indexer
+    container_name: soc-wazuh-indexer
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "${WAZUH_INDEXER_PORT:-9200}:9200"
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms${WAZUH_INDEXER_HEAP:-2g} -Xmx${WAZUH_INDEXER_HEAP:-2g}"
+    volumes:
+      - wazuh_indexer_data:/var/lib/wazuh-indexer
+      - ./config/wazuh_indexer/wazuh.indexer.yml:/usr/share/wazuh-indexer/opensearch.yml:ro
+      - ./config/wazuh_indexer/internal_users.yml:/usr/share/wazuh-indexer/opensearch-security/internal_users.yml:ro
+      - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-indexer/certs/root-ca.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.key:ro
+      - ./config/wazuh_indexer_ssl_certs/admin.pem:/usr/share/wazuh-indexer/certs/admin.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/admin-key.pem:/usr/share/wazuh-indexer/certs/admin-key.pem:ro
+    networks: [soc]
+
+  wazuh.dashboard:
+    <<: [*restart, *logging]
+    image: wazuh/wazuh-dashboard:${WAZUH_VERSION:-4.14.7}
+    hostname: wazuh.dashboard
+    container_name: soc-wazuh-dashboard
+    depends_on: [wazuh.indexer]
+    ports:
+      - "${WAZUH_DASHBOARD_PORT:-8443}:5601"
+    environment:
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+      WAZUH_API_URL: https://wazuh.manager
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD}
+      DASHBOARD_USERNAME: kibanaserver
+      DASHBOARD_PASSWORD: ${WAZUH_DASHBOARD_PASSWORD}
+    volumes:
+      - wazuh_dashboard_config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh_dashboard_custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+      - ./config/wazuh_indexer_ssl_certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
+      - ./config/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+    networks: [soc]
+
+  # =========================================================================
+  # 2. NETWORK IDS - Suricata
+  #
+  # Honest caveat, the same one from the write-up this repo grew out of: on
+  # Docker Desktop (macOS/Windows) this container sees the Docker VM's
+  # network, not your LAN. It is good for replaying PCAPs and learning the
+  # alert pipeline. For real traffic you want a Linux host with a mirror
+  # port - that is what the Linux installer's native Suricata path is for.
+  # =========================================================================
+
+  suricata:
+    <<: [*restart, *logging]
+    image: ${SURICATA_IMAGE:-jasonish/suricata:latest}
+    hostname: suricata
+    container_name: soc-suricata
+    profiles: [full, ids]
+    cap_add: [NET_ADMIN, NET_RAW, SYS_NICE]
+    command: ["-i", "${SURICATA_INTERFACE:-eth0}"]
+    volumes:
+      - suricata_logs:/var/log/suricata
+      - ./config/suricata:/etc/suricata/custom:ro
+    networks: [soc]
+
+  # =========================================================================
+  # 3. CASE MANAGEMENT + ENRICHMENT - TheHive, Cortex, backends
+  #
+  # One Elasticsearch instance serves both TheHive and Cortex. They use
+  # separate indices, and for a lab this saves several GB of heap. In
+  # production StrangeBee recommend separate instances - see docs/production-notes.md.
+  # =========================================================================
+
+  cassandra:
+    <<: [*restart, *logging]
+    image: cassandra:${CASSANDRA_VERSION:-4.1.11}
+    hostname: cassandra
+    container_name: soc-cassandra
+    environment:
+      CASSANDRA_CLUSTER_NAME: thp
+      MAX_HEAP_SIZE: ${CASSANDRA_HEAP:-1G}
+      HEAP_NEWSIZE: 256M
+      CASSANDRA_DC: datacenter1
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "nodetool status | grep -q '^UN'"]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+    networks: [soc]
+
+  elasticsearch:
+    <<: [*restart, *logging]
+    image: elasticsearch:${ELASTICSEARCH_VERSION:-8.19.15}
+    hostname: elasticsearch
+    container_name: soc-elasticsearch
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    environment:
+      discovery.type: single-node
+      cluster.name: soc
+      # Lab posture: no TLS, no auth on this instance. It is deliberately not
+      # published to the host - it lives on the internal Docker network only.
+      xpack.security.enabled: "false"
+      bootstrap.memory_lock: "true"
+      ES_JAVA_OPTS: "-Xms${ELASTICSEARCH_HEAP:-1g} -Xmx${ELASTICSEARCH_HEAP:-1g}"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+    networks: [soc]
+
+  thehive:
+    <<: [*restart, *logging]
+    image: strangebee/thehive:${THEHIVE_VERSION:-5.7.3}
+    hostname: thehive
+    container_name: soc-thehive
+    depends_on:
+      cassandra: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+    ports:
+      - "${THEHIVE_PORT:-9000}:9000"
+    environment:
+      JVM_OPTS: "-Xms${THEHIVE_HEAP:-1g} -Xmx${THEHIVE_HEAP:-1g}"
+    # These flags are the documented StrangeBee container interface; the
+    # entrypoint renders application.conf from them. To hand-manage the
+    # config instead, see docker/config/thehive/application.conf.example.
+    command:
+      - --secret
+      - ${THEHIVE_SECRET}
+      - --cql-hostnames
+      - cassandra
+      - --index-backend
+      - elasticsearch
+      - --es-hostnames
+      - elasticsearch
+      - --es-index-name
+      - thehive
+    volumes:
+      - thehive_data:/opt/thp/thehive/files
+      - thehive_index:/opt/thp/thehive/index
+    networks: [soc]
+
+  cortex:
+    <<: [*restart, *logging]
+    image: thehiveproject/cortex:${CORTEX_VERSION:-4.0.1}
+    hostname: cortex
+    container_name: soc-cortex
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    ports:
+      - "${CORTEX_PORT:-9001}:9001"
+    environment:
+      JVM_OPTS: "-Xms${CORTEX_HEAP:-1g} -Xmx${CORTEX_HEAP:-1g}"
+      job_directory: ${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}
+      # Picked up by application.conf via HOCON env substitution, so the
+      # secret never has to be baked into a config file in Git.
+      CORTEX_SECRET: ${CORTEX_SECRET}
+    volumes:
+      - cortex_data:/var/lib/cortex
+      - ./config/cortex/application.conf:/etc/cortex/application.conf:ro
+      # Cortex runs each analyzer as its own container, so it needs the
+      # Docker socket. That is a privileged grant - see SECURITY.md.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}:${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}
+    networks: [soc]
+
+  # =========================================================================
+  # 4. THREAT INTEL - MISP
+  # =========================================================================
+
+  misp-db:
+    <<: [*restart, *logging]
+    image: mariadb:${MARIADB_VERSION:-10.11}
+    hostname: misp-db
+    container_name: soc-misp-db
+    command: >-
+      --innodb-buffer-pool-size=512M
+      --innodb-change-buffering=none
+      --innodb-io-capacity=1000
+      --innodb-log-file-size=512M
+      --innodb-read-io-threads=16
+      --innodb-stats-persistent=ON
+      --innodb-write-io-threads=4
+      --skip-innodb-read-only-compressed
+    environment:
+      MYSQL_DATABASE: ${MISP_DB_NAME:-misp}
+      MYSQL_USER: ${MISP_DB_USER:-misp}
+      MYSQL_PASSWORD: ${MISP_DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MISP_DB_ROOT_PASSWORD}
+    volumes:
+      - misp_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+    networks: [soc]
+
+  misp-redis:
+    <<: [*restart, *logging]
+    image: valkey/valkey:${VALKEY_VERSION:-7.2}
+    hostname: misp-redis
+    container_name: soc-misp-redis
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+    networks: [soc]
+
+  misp-modules:
+    <<: [*restart, *logging]
+    image: ghcr.io/misp/misp-docker/misp-modules:${MISP_MODULES_VERSION:-v3.0.9}
+    hostname: misp-modules
+    container_name: soc-misp-modules
+    depends_on: [misp-redis]
+    environment:
+      REDIS_BACKEND: misp-redis
+    networks: [soc]
+
+  misp-core:
+    <<: [*restart, *logging]
+    image: ghcr.io/misp/misp-docker/misp-core:${MISP_CORE_VERSION:-v2.5.44}
+    hostname: misp-core
+    container_name: soc-misp-core
+    depends_on:
+      misp-db: { condition: service_healthy }
+      misp-redis: { condition: service_healthy }
+    ports:
+      - "${MISP_HTTP_PORT:-8081}:80"
+      - "${MISP_HTTPS_PORT:-8444}:443"
+    environment:
+      BASE_URL: ${MISP_BASE_URL:-https://localhost:8444}
+      ADMIN_EMAIL: ${MISP_ADMIN_EMAIL:-admin@admin.test}
+      ADMIN_PASSWORD: ${MISP_ADMIN_PASSWORD}
+      ADMIN_KEY: ${MISP_ADMIN_KEY}
+      ADMIN_ORG: ${MISP_ORG_NAME:-OneClickSOC}
+      MYSQL_HOST: misp-db
+      MYSQL_DATABASE: ${MISP_DB_NAME:-misp}
+      MYSQL_USER: ${MISP_DB_USER:-misp}
+      MYSQL_PASSWORD: ${MISP_DB_PASSWORD}
+      REDIS_HOST: misp-redis
+      ENABLE_DB_SETTINGS: "true"
+      DISABLE_IPV6: "true"
+      MISP_MODULES_FQDN: http://misp-modules
+      # Feed hygiene, straight out of lesson 4 in the write-up: intel is
+      # enrichment by default, not an automatic blocking decision. Pulling
+      # every feed on a cron is how you build a false-positive machine.
+      CRON_PULLALL: ${MISP_CRON_PULLALL:-0}
+    volumes:
+      - misp_config:/var/www/MISP/app/Config
+      - misp_logs:/var/www/MISP/app/tmp/logs
+      - misp_files:/var/www/MISP/app/files
+      - misp_gnupg:/var/www/MISP/.gnupg
+    networks: [soc]
+
+  # =========================================================================
+  # 5. AUTOMATION - Shuffle
+  # =========================================================================
+
+  shuffle-opensearch:
+    <<: [*restart, *logging]
+    image: opensearchproject/opensearch:${SHUFFLE_OPENSEARCH_VERSION:-3.2.0}
+    hostname: shuffle-opensearch
+    container_name: soc-shuffle-opensearch
+    profiles: [full, soar]
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms${SHUFFLE_OPENSEARCH_HEAP:-1g} -Xmx${SHUFFLE_OPENSEARCH_HEAP:-1g}"
+      bootstrap.memory_lock: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      discovery.type: single-node
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - shuffle_db:/usr/share/opensearch/data
+    networks: [soc]
+
+  shuffle-backend:
+    <<: [*restart, *logging]
+    image: ghcr.io/shuffle/shuffle-backend:${SHUFFLE_VERSION:-latest}
+    hostname: shuffle-backend
+    container_name: shuffle-backend
+    profiles: [full, soar]
+    depends_on: [shuffle-opensearch]
+    environment:
+      SHUFFLE_APP_HOTLOAD_FOLDER: /shuffle-apps
+      SHUFFLE_FILE_LOCATION: /shuffle-files
+      SHUFFLE_OPENSEARCH_URL: http://shuffle-opensearch:9200
+      SHUFFLE_OPENSEARCH_USERNAME: admin
+      SHUFFLE_OPENSEARCH_PASSWORD: ${SHUFFLE_OPENSEARCH_PASSWORD:-admin}
+      SHUFFLE_OPENSEARCH_SKIPSSL_VERIFY: "true"
+      ORG_ID: Shuffle
+      SHUFFLE_DEFAULT_USERNAME: ${SHUFFLE_ADMIN_USER:-admin@shuffler.io}
+      SHUFFLE_DEFAULT_PASSWORD: ${SHUFFLE_ADMIN_PASSWORD}
+      SHUFFLE_DEFAULT_APIKEY: ${SHUFFLE_API_KEY}
+      DATASTORE_EMULATOR_HOST: shuffle-opensearch:9200
+      SHUFFLE_SWARM_CONFIG: run
+      BASE_URL: http://shuffle-backend:5001
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - shuffle_apps:/shuffle-apps
+      - shuffle_files:/shuffle-files
+    networks: [soc]
+
+  shuffle-orborus:
+    <<: [*restart, *logging]
+    image: ghcr.io/shuffle/shuffle-orborus:${SHUFFLE_VERSION:-latest}
+    hostname: shuffle-orborus
+    container_name: shuffle-orborus
+    profiles: [full, soar]
+    depends_on: [shuffle-backend]
+    environment:
+      SHUFFLE_APP_SDK_TIMEOUT: "300"
+      ORG_ID: Shuffle
+      ENVIRONMENT_NAME: Shuffle
+      BASE_URL: http://shuffle-backend:5001
+      DOCKER_API_VERSION: "1.40"
+      SHUFFLE_WORKER_IMAGE: ghcr.io/shuffle/shuffle-worker:${SHUFFLE_VERSION:-latest}
+      SHUFFLE_STATS_DISABLED: "true"
+      SHUFFLE_SWARM_CONFIG: run
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [soc]
+
+  shuffle-frontend:
+    <<: [*restart, *logging]
+    image: ghcr.io/shuffle/shuffle-frontend:${SHUFFLE_VERSION:-latest}
+    hostname: shuffle-frontend
+    container_name: shuffle-frontend
+    profiles: [full, soar]
+    depends_on: [shuffle-backend]
+    ports:
+      - "${SHUFFLE_HTTP_PORT:-3001}:80"
+      - "${SHUFFLE_HTTPS_PORT:-3443}:443"
+    environment:
+      BACKEND_HOSTNAME: shuffle-backend
+    networks: [soc]
+
+  # =========================================================================
+  # 6. VISIBILITY - Grafana
+  # =========================================================================
+
+  grafana:
+    <<: [*restart, *logging]
+    image: grafana/grafana:${GRAFANA_VERSION:-13.1.3}
+    hostname: grafana
+    container_name: soc-grafana
+    profiles: [full, viz]
+    depends_on: [wazuh.indexer]
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_INSTALL_PLUGINS: grafana-opensearch-datasource
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3000}
+      SOC_WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks: [soc]
+
+  # =========================================================================
+  # 7. IDENTITY - Keycloak
+  #
+  # Deployed on day one on purpose. Retrofitting SSO across nine tools after
+  # the fact is the most miserable job in this whole build.
+  # =========================================================================
+
+  keycloak-db:
+    <<: [*restart, *logging]
+    image: postgres:${POSTGRES_VERSION:-16}
+    hostname: keycloak-db
+    container_name: soc-keycloak-db
+    profiles: [full, sso]
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+    volumes:
+      - keycloak_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [soc]
+
+  keycloak:
+    <<: [*restart, *logging]
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_VERSION:-26.7.1}
+    hostname: keycloak
+    container_name: soc-keycloak
+    profiles: [full, sso]
+    depends_on:
+      keycloak-db: { condition: service_healthy }
+    command: ["start-dev", "--import-realm", "--http-port=8080"]
+    ports:
+      - "${KEYCLOAK_PORT:-8082}:8080"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+      KC_PROXY_HEADERS: xforwarded
+    volumes:
+      - ./config/keycloak:/opt/keycloak/data/import:ro
+    networks: [soc]

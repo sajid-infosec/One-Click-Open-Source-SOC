@@ -1,0 +1,116 @@
+## TheHive 5 - advanced configuration (OPTIONAL)
+##
+## By default this project does NOT mount a config file for TheHive. The
+## strangebee/thehive image renders its own application.conf from the CLI
+## flags in docker-compose.yml (--secret, --cql-hostnames, --index-backend,
+## --es-hostnames). That is the supported container interface and it is one
+## less file to keep in sync.
+##
+## Use this file only when you need something the flags do not cover -
+## the Cortex link, MISP sync, or OIDC. To enable it:
+##
+##   1. cp application.conf.example application.conf
+##   2. in docker-compose.yml, under `thehive:`
+##        volumes:
+##          - ./config/thehive/application.conf:/etc/thehive/application.conf:ro
+##      and replace the `command:` list with:
+##        command: ["--no-config"]
+##   3. docker compose up -d thehive
+
+db.janusgraph {
+  storage.backend = cql
+  storage.hostname = ["cassandra"]
+  storage.cql.cluster-name = thp
+  storage.cql.keyspace = thehive
+}
+
+storage {
+  provider = localfs
+  localfs.location = /opt/thp/thehive/files
+}
+
+index.search {
+  backend = elasticsearch
+  hostname = ["elasticsearch"]
+  index-name = thehive
+}
+
+play.http.secret.key = ${?THEHIVE_SECRET}
+
+## ---------------------------------------------------------------------------
+## Cortex link
+##
+## Chicken and egg: the API key below only exists after Cortex is running and
+## you have created a user with the `read,analyze,orgadmin` roles. So:
+##   1. bring the stack up
+##   2. finish Cortex first-run setup at http://<host>:9001
+##   3. create an organisation and a service user, copy its API key
+##   4. paste it here, uncomment, and restart TheHive
+##
+## scripts/link-thehive-cortex.sh walks you through exactly this.
+## ---------------------------------------------------------------------------
+# cortex {
+#   servers = [
+#     {
+#       name = "local"
+#       url = "http://cortex:9001"
+#       auth {
+#         type = "bearer"
+#         key = "PASTE_CORTEX_API_KEY_HERE"
+#       }
+#       wsConfig {}
+#       includedTheHiveOrganisations = ["*"]
+#       excludedTheHiveOrganisations = []
+#     }
+#   ]
+# }
+
+## ---------------------------------------------------------------------------
+## MISP sync
+##
+## Note `caseTemplate` and the tag prefix. Intel arriving from MISP should be
+## visibly labelled as intel, not silently merged into analyst-authored
+## observables.
+## ---------------------------------------------------------------------------
+# misp {
+#   interval = 1 hour
+#   servers = [
+#     {
+#       name = "MISP"
+#       url = "http://misp-core"
+#       auth {
+#         type = key
+#         key = "PASTE_MISP_AUTH_KEY_HERE"
+#       }
+#       wsConfig {}
+#       tags = ["misp"]
+#       caseTemplate = "misp-event"
+#       purpose = ImportAndExport
+#       max-age = 7 days
+#     }
+#   ]
+# }
+
+## ---------------------------------------------------------------------------
+## OIDC via Keycloak - see docs/sso.md
+## ---------------------------------------------------------------------------
+# auth {
+#   providers = [
+#     { name = session }
+#     { name = basic, realm = thehive }
+#     { name = local }
+#     {
+#       name = oauth2
+#       clientId = "thehive"
+#       clientSecret = "PASTE_KEYCLOAK_CLIENT_SECRET_HERE"
+#       redirectUri = "http://SOC_HOST:9000/api/ssoLogin"
+#       responseType = "code"
+#       grantType = "authorization_code"
+#       authorizationUrl = "http://SOC_HOST:8082/realms/soc/protocol/openid-connect/auth"
+#       tokenUrl = "http://SOC_HOST:8082/realms/soc/protocol/openid-connect/token"
+#       userUrl = "http://SOC_HOST:8082/realms/soc/protocol/openid-connect/userinfo"
+#       scope = ["openid", "profile", "email"]
+#       userIdField = "preferred_username"
+#     }
+#   ]
+# }

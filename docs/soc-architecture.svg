@@ -1,0 +1,26 @@
+<svg width="680" height="712" viewBox="0 0 680 712" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#73726c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0" y="0" width="680" height="712" fill="#ffffff"/>
+
+<g fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"><rect x="55" y="40" width="170" height="56" rx="8"/><rect x="255" y="40" width="170" height="56" rx="8"/><rect x="455" y="40" width="170" height="56" rx="8"/></g>
+<g font-size="14" font-weight="500" fill="#085041" text-anchor="middle" dominant-baseline="central"><text x="140" y="62">Endpoints</text><text x="340" y="62">Network tap</text><text x="540" y="62">Perimeter</text></g>
+<g font-size="12" fill="#0F6E56" text-anchor="middle" dominant-baseline="central"><text x="140" y="80">Wazuh agents</text><text x="340" y="80">Suricata IDS</text><text x="540" y="80">pfSense syslog</text></g>
+
+<g stroke="#73726c" stroke-width="1.5" fill="none" marker-end="url(#arrow)"><line x1="140" y1="96" x2="140" y2="126"/><line x1="340" y1="96" x2="340" y2="126"/><line x1="540" y1="96" x2="540" y2="126"/></g>
+
+<g fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"><rect x="55" y="130" width="570" height="56" rx="8"/><rect x="205" y="220" width="270" height="56" rx="8"/><rect x="65" y="310" width="200" height="56" rx="8"/><rect x="415" y="310" width="200" height="56" rx="8"/><rect x="175" y="400" width="330" height="56" rx="8"/></g>
+<g font-size="14" font-weight="500" fill="#3C3489" text-anchor="middle" dominant-baseline="central"><text x="340" y="152">Wazuh manager and indexer</text><text x="340" y="242">Shuffle</text><text x="165" y="332">Cortex</text><text x="515" y="332">MISP</text><text x="340" y="422">TheHive</text></g>
+<g font-size="12" fill="#534AB7" text-anchor="middle" dominant-baseline="central"><text x="340" y="170">Correlation rules, FIM, ATT&amp;CK mapping</text><text x="340" y="260">Alert routing and automation</text><text x="165" y="350">Observable enrichment</text><text x="515" y="350">Threat intel and IOCs</text><text x="340" y="440">Cases, tasks, analyst queue</text></g>
+
+<g stroke="#73726c" stroke-width="1.5" fill="none" marker-end="url(#arrow)"><line x1="340" y1="186" x2="340" y2="216"/><path d="M340 276 L340 296 L165 296 L165 306"/><path d="M340 276 L340 296 L515 296 L515 306"/><path d="M165 366 L165 386 L340 386 L340 396"/><path d="M515 366 L515 386 L340 386 L340 396"/><line x1="340" y1="456" x2="340" y2="486"/></g>
+
+<rect x="195" y="490" width="290" height="56" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+<text x="340" y="512" font-size="14" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">Response actions</text>
+<text x="340" y="530" font-size="12" fill="#854F0B" text-anchor="middle" dominant-baseline="central">pfSense block, EDR isolate</text>
+
+<rect x="55" y="580" width="570" height="102" rx="12" fill="none" stroke="#9c9a92" stroke-width="0.5" stroke-dasharray="4 4"/>
+<text x="75" y="602" font-size="12" fill="#73726c" dominant-baseline="central">Sits across every component</text>
+<g fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"><rect x="80" y="614" width="250" height="52" rx="8"/><rect x="350" y="614" width="250" height="52" rx="8"/></g>
+<g font-size="14" font-weight="500" fill="#444441" text-anchor="middle" dominant-baseline="central"><text x="205" y="634">Keycloak</text><text x="475" y="634">Grafana</text></g>
+<g font-size="12" fill="#5F5E5A" text-anchor="middle" dominant-baseline="central"><text x="205" y="652">SSO, MFA, RBAC</text><text x="475" y="652">Coverage dashboards</text></g>
+</svg>

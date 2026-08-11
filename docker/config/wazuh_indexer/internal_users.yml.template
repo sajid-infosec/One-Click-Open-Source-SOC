@@ -1,0 +1,28 @@
+---
+# ---------------------------------------------------------------------------
+# Template. The installer renders this into internal_users.yml with bcrypt
+# hashes computed for YOUR passwords, using the hash tool that ships inside
+# the wazuh-indexer image:
+#
+#   docker run --rm wazuh/wazuh-indexer:<version> \
+#     bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh \
+#     -p '<password>'
+#
+# The rendered internal_users.yml is gitignored - it contains hashes of your
+# real credentials. This template is what belongs in version control.
+# ---------------------------------------------------------------------------
+_meta:
+  type: "internalusers"
+  config_version: 2
+
+admin:
+  hash: "__ADMIN_HASH__"
+  reserved: true
+  backend_roles:
+    - "admin"
+  description: "Wazuh indexer superuser"
+
+kibanaserver:
+  hash: "__KIBANASERVER_HASH__"
+  reserved: true
+  description: "Service account used by the Wazuh dashboard"

@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------------------
+# Secrets and per-install state. None of this belongs in Git.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+credentials.txt
+install.log
+*.log
+
+# Generated Wazuh PKI - regenerated per install
+docker/config/wazuh_indexer_ssl_certs/
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+
+# Rendered from templates at install time
+docker/config/wazuh_indexer/internal_users.yml
+docker/config/keycloak/soc-realm.json
+docker/config/thehive/application.conf
+docker/docker-compose.override.yml
+
+# Wazuh all-in-one installer artefacts (native mode)
+wazuh-install-files/
+wazuh-install-files.tar
+wazuh-passwords.txt
+
+# ---------------------------------------------------------------------------
+# Editors and OS noise
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

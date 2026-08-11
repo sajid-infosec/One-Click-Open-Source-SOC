@@ -1,0 +1,27 @@
+apiVersion: 1
+
+# The password is read from the SOC_WAZUH_INDEXER_PASSWORD environment
+# variable that docker-compose passes into the Grafana container, so no
+# credential is committed here.
+datasources:
+  - name: Wazuh Indexer
+    uid: wazuh-indexer
+    type: grafana-opensearch-datasource
+    access: proxy
+    url: https://wazuh.indexer:9200
+    isDefault: true
+    editable: true
+    basicAuth: true
+    basicAuthUser: admin
+    jsonData:
+      flavor: OpenSearch
+      version: 2.19.1
+      database: "wazuh-alerts-*"
+      timeField: "timestamp"
+      interval: Daily
+      maxConcurrentShardRequests: 5
+      tlsSkipVerify: true
+      logMessageField: "full_log"
+      logLevelField: "rule.level"
+    secureJsonData:
+      basicAuthPassword: ${SOC_WAZUH_INDEXER_PASSWORD}
