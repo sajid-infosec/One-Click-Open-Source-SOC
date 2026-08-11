@@ -629,9 +629,12 @@ function New-WazuhCertificates {
 function Get-BcryptHash([string] $Plain) {
     # Uses the hash tool inside the indexer image - no bcrypt dependency on
     # Windows, and it is guaranteed to match what the indexer expects.
+    # The password goes in as an environment variable rather than being
+    # interpolated into the command string - a custom password containing a
+    # quote would otherwise break out of it.
     $wazuh = Get-Cfg 'WAZUH_VERSION' '4.14.7'
-    $cmd = "OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '$Plain' 2>/dev/null"
-    $out = & docker run --rm "wazuh/wazuh-indexer:$wazuh" bash -c $cmd 2>$null
+    $cmd = 'OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$SOC_PW" 2>/dev/null'
+    $out = & docker run --rm -e "SOC_PW=$Plain" "wazuh/wazuh-indexer:$wazuh" bash -c $cmd 2>$null
     if (-not $out) { return '' }
     $match = @($out | Where-Object { $_ -match '^\$2[aby]\$' })
     if ($match.Count -eq 0) { return '' }

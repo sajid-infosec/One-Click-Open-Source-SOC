@@ -82,7 +82,12 @@ fi
 
 # enforceWarninglist above already drops the obvious own-goals (RFC1918,
 # CDN ranges, root DNS). This second pass drops anything still private.
-mapfile -t IOCS < <(
+#
+# A read loop rather than mapfile, because macOS still ships bash 3.2.
+IOCS=()
+while IFS= read -r line; do
+  [ -n "$line" ] && IOCS+=("$line")
+done < <(
   jq -r '.response.Attribute[] | .value' "$TMP" \
   | grep -Ev '^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|0\.|255\.)' \
   | sort -u

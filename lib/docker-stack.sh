@@ -84,10 +84,14 @@ soc_generate_certs() {
 soc_hash_password() {
   # Uses the OpenSearch security hash tool bundled in the indexer image, so
   # there is no bcrypt dependency on the host.
+  #
+  # The password goes in as an environment variable rather than being
+  # interpolated into the command string - a custom password containing a
+  # quote would otherwise break out of it.
   local plain="$1"
-  docker run --rm -i "wazuh/wazuh-indexer:${WAZUH_VERSION:-4.14.7}" \
-    bash -c "OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk \
-      /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p '$plain' 2>/dev/null" \
+  docker run --rm -e SOC_PW="$plain" "wazuh/wazuh-indexer:${WAZUH_VERSION:-4.14.7}" \
+    bash -c 'OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk \
+      /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$SOC_PW" 2>/dev/null' \
     2>/dev/null | tr -d '\r' | grep -E '^\$2[aby]\$' | tail -n1
 }
 
