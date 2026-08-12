@@ -18,6 +18,7 @@ preflight_docker || log_warn "Docker not reachable; skipping containers."
 
 if have_cmd docker && docker info >/dev/null 2>&1; then
   log_step "Stopping containers"
+  soc_intelowl_compose stop >/dev/null 2>&1 || true
   # shellcheck disable=SC2046
   soc_compose $(soc_compose_profile_args) stop
   log_ok "Containers stopped"
@@ -25,7 +26,7 @@ fi
 
 if [ "${SOC_INSTALL_MODE:-docker}" = "native" ] && [ "$(id -u)" -eq 0 ]; then
   log_step "Stopping host services"
-  for unit in keycloak grafana-server cortex thehive elasticsearch cassandra suricata wazuh-dashboard wazuh-manager wazuh-indexer; do
+  for unit in keycloak grafana-server suricata wazuh-dashboard wazuh-manager wazuh-indexer; do
     systemctl list-unit-files "${unit}.service" >/dev/null 2>&1 || continue
     systemctl stop "$unit" >/dev/null 2>&1 && log_ok "$unit stopped"
   done

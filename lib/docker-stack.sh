@@ -20,8 +20,11 @@ _SOC_DOCKER_STACK_SOURCED=1
 
 # shellcheck source=lib/common.sh
 . "${SOC_ROOT:?SOC_ROOT must be set}/lib/common.sh"
+# shellcheck source=lib/intelowl.sh
+. "$SOC_ROOT/lib/intelowl.sh"
 
 DOCKER_DIR="$SOC_ROOT/docker"
+IRIS_CERT_DIR="$DOCKER_DIR/config/iris/certificates"
 CERT_DIR="$DOCKER_DIR/config/wazuh_indexer_ssl_certs"
 
 soc_compose() {
@@ -136,6 +139,88 @@ soc_render_keycloak_realm() {
   log_ok "Rendered Keycloak realm for host ${SOC_HOST:-localhost}"
 }
 
+# --- 4. DFIR-IRIS TLS -------------------------------------------------------
+#
+# Upstream ships a self-signed certificate that expired on 9 December 2022.
+# nginx starts fine with it and every browser then refuses to connect, which
+# is a confusing first-run failure. We generate our own CA and server
+# certificate instead. The CA cert is also what IRIS mounts at
+# /etc/irisRootCACert.pem, so both mounts get a real file rather than the
+# empty directory Docker would otherwise create.
+
+soc_generate_iris_cert() {
+  log_step "DFIR-IRIS certificate"
+
+  local web="$IRIS_CERT_DIR/web_certificates"
+  local ca="$IRIS_CERT_DIR/rootCA"
+  mkdir -p "$web" "$ca" "$IRIS_CERT_DIR/ldap"
+
+  if [ -f "$web/iris_cert.pem" ] && [ -f "$web/iris_key.pem" ] && [ "${SOC_RESET:-0}" != "1" ]; then
+    log_skip "IRIS certificate already generated"
+    return 0
+  fi
+
+  local host="${SOC_HOST:-localhost}"
+  local san="DNS:${host},DNS:localhost,DNS:iris-nginx,IP:127.0.0.1"
+  valid_ipv4 "$host" && san="IP:${host},DNS:localhost,DNS:iris-nginx,IP:127.0.0.1"
+
+  log_info "Generating a CA and server certificate for ${host}"
+
+  if have_cmd openssl; then
+    soc_iris_openssl_local "$san" || return 1
+  else
+    soc_iris_openssl_container "$san" || return 1
+  fi
+
+  chmod 644 "$web/iris_cert.pem" "$ca/irisRootCACert.pem" 2>/dev/null || true
+  chmod 640 "$web/iris_key.pem" 2>/dev/null || true
+  log_ok "IRIS certificate valid for 825 days"
+}
+
+soc_iris_openssl_local() {
+  local san="$1"
+  local web="$IRIS_CERT_DIR/web_certificates" ca="$IRIS_CERT_DIR/rootCA"
+  {
+    openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes \
+      -keyout "$ca/irisRootCAKey.pem" -out "$ca/irisRootCACert.pem" \
+      -subj "/C=XX/O=One Click Open Source SOC/CN=One Click SOC Lab CA" &&
+    openssl req -newkey rsa:2048 -nodes \
+      -keyout "$web/iris_key.pem" -out "$web/iris.csr" \
+      -subj "/C=XX/O=One Click Open Source SOC/CN=${SOC_HOST:-localhost}" &&
+    openssl x509 -req -in "$web/iris.csr" -days 825 -sha256 \
+      -CA "$ca/irisRootCACert.pem" -CAkey "$ca/irisRootCAKey.pem" -CAcreateserial \
+      -out "$web/iris_cert.pem" \
+      -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$san")
+  } >>"$LOG_FILE" 2>&1 || { log_error "openssl failed - see $LOG_FILE"; return 1; }
+  rm -f "$web/iris.csr" "$ca/irisRootCACert.srl" 2>/dev/null || true
+}
+
+# No openssl on the host (common on Windows, possible on a minimal Linux).
+# Borrow the one inside an image we are already pulling.
+soc_iris_openssl_container() {
+  local san="$1"
+  log_info "No local openssl - generating inside a container instead"
+  docker run --rm -v "$IRIS_CERT_DIR:/certs" \
+    -e SAN="$san" -e CN="${SOC_HOST:-localhost}" \
+    "${OPENSSL_IMAGE:-alpine/openssl:latest}" \
+    sh -c '
+      set -e
+      openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes \
+        -keyout /certs/rootCA/irisRootCAKey.pem -out /certs/rootCA/irisRootCACert.pem \
+        -subj "/C=XX/O=One Click Open Source SOC/CN=One Click SOC Lab CA"
+      openssl req -newkey rsa:2048 -nodes \
+        -keyout /certs/web_certificates/iris_key.pem -out /tmp/iris.csr \
+        -subj "/C=XX/O=One Click Open Source SOC/CN=${CN}"
+      printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\n" "$SAN" > /tmp/ext.cnf
+      openssl x509 -req -in /tmp/iris.csr -days 825 -sha256 \
+        -CA /certs/rootCA/irisRootCACert.pem -CAkey /certs/rootCA/irisRootCAKey.pem \
+        -CAcreateserial -out /certs/web_certificates/iris_cert.pem -extfile /tmp/ext.cnf
+    ' >>"$LOG_FILE" 2>&1 || {
+      log_error "Container openssl failed - see $LOG_FILE"
+      return 1
+    }
+}
+
 # --- bring-up ---------------------------------------------------------------
 
 soc_pull_images() {
@@ -162,12 +247,12 @@ soc_stack_up() {
 
 soc_wait_for_stack() {
   log_step "Waiting for services"
-  log_info "Cassandra and the search engines take a few minutes on first boot."
+  log_info "IRIS migrations and the MISP first boot take a few minutes."
 
   wait_for_http "https://localhost:${WAZUH_INDEXER_PORT}" 300 "Wazuh indexer" || true
   wait_for_http "https://localhost:${WAZUH_DASHBOARD_PORT}" 300 "Wazuh dashboard" || true
-  wait_for_http "http://localhost:${THEHIVE_PORT}" 420 "TheHive" || true
-  wait_for_http "http://localhost:${CORTEX_PORT}" 300 "Cortex" || true
+  wait_for_http "https://localhost:${IRIS_PORT}" 420 "DFIR-IRIS" || true
+  wait_for_http "http://localhost:${INTELOWL_PORT}" 300 "IntelOwl" || true
   wait_for_http "https://localhost:${MISP_HTTPS_PORT}" 600 "MISP" || true
 
   if [ "${SOC_PROFILE:-full}" = "full" ]; then
@@ -183,8 +268,8 @@ soc_print_summary() {
   printf '%s\n\n' "${C_DIM}Credentials are in credentials.txt (mode 600).${C_RESET}"
 
   printf '  %-18s %s\n' "Wazuh dashboard" "https://${host}:${WAZUH_DASHBOARD_PORT}"
-  printf '  %-18s %s\n' "TheHive"         "http://${host}:${THEHIVE_PORT}"
-  printf '  %-18s %s\n' "Cortex"          "http://${host}:${CORTEX_PORT}"
+  printf '  %-18s %s\n' "DFIR-IRIS"       "https://${host}:${IRIS_PORT}"
+  printf '  %-18s %s\n' "IntelOwl"        "http://${host}:${INTELOWL_PORT}"
   printf '  %-18s %s\n' "MISP"            "https://${host}:${MISP_HTTPS_PORT}"
   if [ "${SOC_PROFILE:-full}" = "full" ]; then
     printf '  %-18s %s\n' "Shuffle"       "http://${host}:${SHUFFLE_HTTP_PORT}"
@@ -196,8 +281,9 @@ soc_print_summary() {
 
   ${C_BOLD}Next${C_RESET}
     ./scripts/status.sh              what is running, and on which port
-    ./scripts/logs.sh thehive        follow one service
-    ./scripts/link-thehive-cortex.sh wire Cortex into TheHive (5 minutes)
+    ./scripts/logs.sh iris-app       follow one service
+    ./scripts/link-iris-intelowl.sh  wire IntelOwl into IRIS (5 minutes)
+    ./scripts/connect-wazuh-iris.sh  forward Wazuh alerts into IRIS
     docs/first-run.md                the 20-minute guided tour
     docs/enroll-agents.md            get real telemetry in
 

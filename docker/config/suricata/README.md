@@ -15,7 +15,7 @@ not see your LAN. That is a hypervisor boundary, not a configuration
 mistake. Use it to:
 
 - replay PCAPs (`docker exec soc-suricata suricata -r /var/log/suricata/sample.pcap`)
-- watch alerts flow through Wazuh, TheHive and Shuffle end to end
+- watch alerts flow through Wazuh, DFIR-IRIS and Shuffle end to end
 - develop and test rules
 
 ...and use a Linux sensor when you need real traffic.

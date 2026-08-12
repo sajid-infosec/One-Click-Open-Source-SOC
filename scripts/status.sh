@@ -24,8 +24,8 @@ probe() {
 printf '\n%s\n' "${C_BOLD}Services${C_RESET}"
 probe "Wazuh dashboard" "https://${HOST}:${WAZUH_DASHBOARD_PORT:-8443}"
 probe "Wazuh indexer"   "https://${HOST}:${WAZUH_INDEXER_PORT:-9200}"
-probe "TheHive"         "http://${HOST}:${THEHIVE_PORT:-9000}"
-probe "Cortex"          "http://${HOST}:${CORTEX_PORT:-9001}"
+probe "DFIR-IRIS"       "https://${HOST}:${IRIS_PORT:-8445}"
+probe "IntelOwl"        "http://${HOST}:${INTELOWL_PORT:-8001}"
 probe "MISP"            "https://${HOST}:${MISP_HTTPS_PORT:-8444}"
 if [ "${SOC_PROFILE:-full}" = "full" ]; then
   probe "Shuffle"       "http://${HOST}:${SHUFFLE_HTTP_PORT:-3001}"
@@ -35,7 +35,7 @@ fi
 
 if [ "${SOC_INSTALL_MODE:-docker}" = "native" ]; then
   printf '\n%s\n' "${C_BOLD}Host services${C_RESET}"
-  for unit in wazuh-manager wazuh-indexer wazuh-dashboard suricata cassandra elasticsearch thehive cortex grafana-server keycloak; do
+  for unit in wazuh-manager wazuh-indexer wazuh-dashboard suricata grafana-server keycloak; do
     if systemctl list-unit-files "${unit}.service" >/dev/null 2>&1 && \
        systemctl cat "${unit}.service" >/dev/null 2>&1; then
       if systemctl is-active --quiet "$unit"; then
@@ -49,7 +49,10 @@ fi
 
 printf '\n%s\n' "${C_BOLD}Containers${C_RESET}"
 if have_cmd docker && docker info >/dev/null 2>&1; then
-  docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-soc}" \
+  # IntelOwl runs as its own Compose project, so match both.
+  docker ps \
+    --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-soc}" \
+    --filter "label=com.docker.compose.project=${INTELOWL_PROJECT:-intelowl}" \
     --format 'table  {{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null \
     || docker ps --format 'table  {{.Names}}\t{{.Status}}'
 else

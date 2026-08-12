@@ -44,6 +44,19 @@ jobs:
         working-directory: docker
         run: docker compose --env-file ../.env --profile full config -q
 
+      - name: Confirm no Elastic-licensed image crept in
+        working-directory: docker
+        run: |
+          # The whole point of the IntelOwl swap. If Elasticsearch reappears
+          # in the default stack, the "100% OSI" claim in LICENSING.md is a
+          # lie and this build should fail.
+          bad=$(docker compose --env-file ../.env --profile full config \
+                | grep -Ei '^\s+image:.*(docker\.elastic\.co|(^|/)elasticsearch:|logstash|kibana)' || true)
+          if [ -n "$bad" ]; then
+            echo "Elastic-licensed image found:"; echo "$bad"; exit 1
+          fi
+          echo "No Elastic-licensed images."
+
       - name: Validate the core profile
         working-directory: docker
         run: docker compose --env-file ../.env config -q

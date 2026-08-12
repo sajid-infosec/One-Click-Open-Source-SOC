@@ -52,8 +52,8 @@ Write-Host ''
 Write-Host 'Services' -ForegroundColor White
 Test-Service 'Wazuh dashboard' ("https://{0}:{1}" -f $h, (Get-Val 'WAZUH_DASHBOARD_PORT' '8443'))
 Test-Service 'Wazuh indexer'   ("https://{0}:{1}" -f $h, (Get-Val 'WAZUH_INDEXER_PORT'   '9200'))
-Test-Service 'TheHive'         ("http://{0}:{1}"  -f $h, (Get-Val 'THEHIVE_PORT'         '9000'))
-Test-Service 'Cortex'          ("http://{0}:{1}"  -f $h, (Get-Val 'CORTEX_PORT'          '9001'))
+Test-Service 'DFIR-IRIS'       ("https://{0}:{1}" -f $h, (Get-Val 'IRIS_PORT'           '8445'))
+Test-Service 'IntelOwl'        ("http://{0}:{1}"  -f $h, (Get-Val 'INTELOWL_PORT'       '8001'))
 Test-Service 'MISP'            ("https://{0}:{1}" -f $h, (Get-Val 'MISP_HTTPS_PORT'      '8444'))
 
 if ((Get-Val 'SOC_PROFILE' 'full') -eq 'full') {
@@ -64,8 +64,11 @@ if ((Get-Val 'SOC_PROFILE' 'full') -eq 'full') {
 
 Write-Host ''
 Write-Host 'Containers' -ForegroundColor White
+# IntelOwl runs as its own Compose project, so match both.
 $project = Get-Val 'COMPOSE_PROJECT_NAME' 'soc'
-& docker ps --filter "label=com.docker.compose.project=$project" --format 'table  {{.Names}}\t{{.Status}}\t{{.Ports}}'
+& docker ps --filter "label=com.docker.compose.project=$project" `
+            --filter "label=com.docker.compose.project=intelowl" `
+            --format 'table  {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 Write-Host ''
 Write-Host 'Disk' -ForegroundColor White

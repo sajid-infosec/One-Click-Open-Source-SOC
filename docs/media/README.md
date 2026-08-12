@@ -10,7 +10,7 @@ Expected filenames, so the README picks them up without edits:
 |---|---|
 | `install.gif` | the installer running end to end |
 | `wazuh-dashboard.png` | Wazuh alert overview with real agents reporting |
-| `thehive-case.png` | a TheHive case with observables and analyzer results |
+| `iris-case.png` | a DFIR-IRIS case with IOCs and enrichment results |
 | `grafana-overview.png` | the provisioned SOC Overview board with data in it |
 | `shuffle-workflow.png` | a workflow: alert in, enrich, decide, act |
 

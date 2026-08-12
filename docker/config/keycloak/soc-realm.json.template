@@ -54,29 +54,17 @@
 
   "clients": [
     {
-      "clientId": "thehive",
-      "name": "TheHive",
+      "_comment": "IntelOwl has no client here on purpose - it does not speak OIDC. Put oauth2-proxy in front of it if you need SSO. See docs/sso.md.",
+      "clientId": "iris",
+      "name": "DFIR-IRIS",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "rootUrl": "http://__SOC_HOST__:9000",
-      "redirectUris": ["http://__SOC_HOST__:9000/*"],
-      "webOrigins": ["http://__SOC_HOST__:9000"],
-      "defaultClientScopes": ["openid", "profile", "email", "roles"]
-    },
-    {
-      "clientId": "cortex",
-      "name": "Cortex",
-      "enabled": true,
-      "protocol": "openid-connect",
-      "publicClient": false,
-      "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": false,
-      "rootUrl": "http://__SOC_HOST__:9001",
-      "redirectUris": ["http://__SOC_HOST__:9001/*"],
-      "webOrigins": ["http://__SOC_HOST__:9001"],
+      "rootUrl": "https://__SOC_HOST__:8445",
+      "redirectUris": ["https://__SOC_HOST__:8445/oidc-authorize", "https://__SOC_HOST__:8445/*"],
+      "webOrigins": ["https://__SOC_HOST__:8445"],
       "defaultClientScopes": ["openid", "profile", "email", "roles"]
     },
     {

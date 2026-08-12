@@ -14,17 +14,21 @@ their own self-signed certs. Replace them with certificates from a CA your
 organisation trusts, and put the consoles behind a reverse proxy that
 terminates TLS properly.
 
-**Elasticsearch runs with `xpack.security.enabled=false`.** Unauthenticated,
-on the internal Docker network only. In production: enable security, issue
-certificates, give TheHive and Cortex separate credentials — and give them
-separate instances while you are at it, which is what StrangeBee recommend.
+**Databases and brokers run unauthenticated on the internal network.** IRIS's
+PostgreSQL and RabbitMQ, IntelOwl's PostgreSQL and Redis, MISP's MariaDB and
+Shuffle's OpenSearch. None is published to the host. In production: real
+credentials, TLS between services, and network policy rather than "it is not
+published so it is fine".
 
-**Cortex and Shuffle mount the Docker socket.** Both need it: Cortex runs each
-analyzer as a container, Shuffle runs workflow steps the same way. Access to
-the Docker socket is equivalent to root on the host. That is a documented
-upstream requirement, not something this project invented, but it means these
-two containers are as trusted as the host. Options: a socket proxy with a
-restricted API surface, a dedicated Docker host, or rootless Docker.
+**Shuffle mounts the Docker socket.** It runs workflow steps as containers
+and does not work without it. Access to the Docker socket is equivalent to
+root on the host. That is a documented upstream requirement, not something
+this project invented. Options: a socket proxy with a restricted API
+surface, a dedicated Docker host, or rootless Docker.
+
+**DFIR-IRIS says so itself.** Its README describes the project as "still in
+its early stage", advises against running `master`, and recommends network
+isolation and no internet exposure. Take that at face value.
 
 **Keycloak runs `start-dev` on the native Linux path.** Embedded H2 database,
 development mode, no HTTPS enforcement. The container path already uses
@@ -51,12 +55,14 @@ Before onboarding a chatty source:
 - decide a shard strategy and an ISM policy (hot/warm/delete) *first*
 - set a retention period you can actually afford
 
-**Single node everywhere.** One indexer, one Cassandra, one Elasticsearch. No
+**Single node everywhere.** One indexer, one PostgreSQL per component, no
 replicas, no failover. A production deployment needs at least three indexer
-nodes and a Cassandra cluster with `replication_factor >= 3`.
+nodes and real replication behind each database.
 
 **Heaps are sized to the machine at install time.** Re-check them when data
-volume grows; the numbers that worked empty will not work at 500 GB.
+volume grows; the numbers that worked empty will not work at 500 GB. Only
+the Wazuh indexer and Shuffle's OpenSearch still run a JVM — the rest of the
+stack is Python, Go and PHP.
 
 ---
 
@@ -71,9 +77,9 @@ cost is your calendar, and it is easier to underestimate.
 
 | What | Where |
 |---|---|
-| TheHive cases | Cassandra keyspace `thehive` + `thehive_data` volume |
+| IRIS cases and alerts | PostgreSQL `iris_db` + the `iris_*` volumes |
 | MISP events | MariaDB `misp` database + `misp_files` volume |
-| Cortex jobs and config | `cortex_data` volume |
+| IntelOwl jobs and plugin config | PostgreSQL `intel_owl_db` |
 | Detections | Git — that is the point |
 | Keycloak realm | export from the admin console, or the `keycloak_db` volume |
 

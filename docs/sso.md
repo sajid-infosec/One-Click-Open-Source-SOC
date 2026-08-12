@@ -26,9 +26,11 @@ Realm `soc` at `http://<SOC_HOST>:8082/realms/soc`.
 **Groups** — `analysts`, `engineers`, `admins`, `observers`. New users land
 in `observers` by default, which is the right direction to fail.
 
-**Clients** — `thehive`, `cortex`, `misp`, `grafana`, `shuffle` (OIDC) and
+**Clients** — `iris`, `misp`, `grafana`, `shuffle` (OIDC) and
 `wazuh-dashboard` (SAML), with redirect URIs already pointing at your
 `SOC_HOST`.
+
+IntelOwl has no client, and that is not an oversight — see below.
 
 **Policy** — brute-force protection on, 12-character minimum with mixed
 case and digits, TOTP configured as the OTP type.
@@ -72,19 +74,37 @@ role_attribute_path = contains(roles[*], 'soc-admin') && 'Admin' || contains(rol
 The `role_attribute_path` line is what maps realm roles onto Grafana's own
 permission model. Without it everyone lands as Viewer.
 
-### TheHive
+### DFIR-IRIS
 
-Uncomment the `auth` block in
-`docker/config/thehive/application.conf.example`, fill in the secret, copy
-it to `application.conf`, and follow the mounting instructions at the top of
-that file.
+IRIS reads OIDC settings from environment variables, so this one is a `.env`
+edit rather than a config file:
 
-### Cortex
+```ini
+IRIS_AUTHENTICATION_TYPE="oidc"
+OIDC_ISSUER_URL="http://<SOC_HOST>:8082/realms/soc"
+OIDC_CLIENT_ID="iris"
+OIDC_CLIENT_SECRET="<from Keycloak>"
+OIDC_END_SESSION_ENDPOINT="http://<SOC_HOST>:8082/realms/soc/protocol/openid-connect/logout"
+```
 
-Add `oauth2` to the `auth.provider` list in
-`docker/config/cortex/application.conf` and configure the endpoints the same
-way. Note that Cortex API keys keep working alongside SSO — that is what the
-TheHive service account uses.
+Then `./scripts/start.sh`. The redirect URI your Keycloak client needs is
+`https://<SOC_HOST>:8445/oidc-authorize`.
+
+Leave `IRIS_AUTHENTICATION_LOCAL_FALLBACK` at its default (`True`) until you
+have logged in through Keycloak successfully at least once. Turning off
+local auth before SSO works locks you out of your own lab.
+
+### IntelOwl
+
+**IntelOwl does not support OIDC.** It offers Google OAuth2, LDAP and
+RADIUS, and none of those is Keycloak. To put it behind the same identity
+provider you need a reverse proxy that terminates OIDC —
+[oauth2-proxy](https://github.com/oauth2-proxy/oauth2-proxy) in front of the
+IntelOwl nginx container is the usual answer.
+
+That is a real gap versus Cortex, which does speak OAuth2. It is written
+down here rather than glossed over. IntelOwl's own API tokens keep working
+regardless, which is what the IRIS module uses.
 
 ### MISP
 
@@ -115,10 +135,12 @@ reproducing here, and it is the fiddliest of the six. Leave it for last.
 
 1. MFA as a required action
 2. Grafana — quick, and proves the realm works
-3. TheHive and Cortex — the tools analysts live in
+3. DFIR-IRIS — the tool analysts live in
 4. MISP
 5. Shuffle
 6. Wazuh dashboard (SAML)
+7. IntelOwl, via oauth2-proxy, if you want it — last, because it is the
+   most work for the least gain
 
 After each one, log in as a test user in each group and confirm the role
 mapping actually restricts what you expect. An SSO integration that

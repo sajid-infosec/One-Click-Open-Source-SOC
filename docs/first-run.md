@@ -22,54 +22,69 @@ rules are enabled. That number is the reason step 6 exists.
 
 ---
 
-## 2. TheHive — change the default login (2 min)
+## 2. DFIR-IRIS (3 min)
 
-`http://<your-host>:9000`
+`https://<your-host>:8445` — user `administrator`, password from
+`credentials.txt`.
 
-TheHive ships with `admin@thehive.local` / `secret`. Log in, then
-immediately: **Admin → Users → admin → Change password**.
+The certificate is one the installer generated, signed by a CA it also
+generated. Accept the browser warning. (Upstream ships a certificate that
+expired in December 2022, which is why we make our own.)
 
-Then create an organisation (**Admin → Organisations → Add**, call it `soc`)
-and a user inside it for yourself. The `admin@thehive.local` account is a
-platform admin — it is not the account you work cases in.
+Two things worth doing immediately:
 
----
+1. **Change the password.** IRIS prints the administrator password to its
+   own log at first boot whether or not you set one:
+   `./scripts/logs.sh iris-app | grep create_safe_admin`. Rotate it in
+   **Profile → Change password** and the log line stops mattering.
+2. **Make yourself a user.** `administrator` is the platform account, not
+   the one you work cases in. **Advanced → Users → Add**.
 
-## 3. Cortex — first-run setup (4 min)
-
-`http://<your-host>:9001`
-
-Cortex deliberately ships with no account. On first load it offers to
-**Update Database** — do that, then create the superadmin.
-
-Then:
-
-1. **Organisations → Add** → `soc`
-2. Inside `soc`, **Users → Add** → a service account, e.g. `thehive-svc`,
-   with roles `read`, `analyze`, `orgadmin`
-3. On that user, **Create API Key** → copy it
-
-Give it its own identity rather than reusing a human's. When you rotate a
-person's credentials later you will be glad.
-
-While you are here, **Organisation → Analyzers**: enable two or three that
-need no API key — `Abuse_Finder`, `FileInfo`, `MaxMind_GeoIP`. Resist
-enabling everything. Analyzers that fail on missing API keys fill the job
-queue with noise and teach you to ignore it.
+Have a look at **Case → Add case** to see the shape of the thing: cases hold
+IOCs, assets, tasks, notes and a timeline. Alerts arrive separately, in the
+**Alerts** view, and get promoted into cases — that distinction is the whole
+point of the tool.
 
 ---
 
-## 4. Link TheHive to Cortex (1 min)
+## 3. IntelOwl (3 min)
+
+`http://<your-host>:8001` — user `admin`, password from `credentials.txt`.
+
+The installer created that account for you. If it did not, IntelOwl will
+show a login you cannot get past:
 
 ```bash
-./scripts/link-thehive-cortex.sh
+docker exec -ti intelowl_uwsgi python3 manage.py createsuperuser
 ```
 
-Paste the API key. The script verifies it against the Cortex API before
-writing any config, then restarts TheHive.
+First boot runs a long chain of Django migrations. If you get a 500 page,
+wait a couple of minutes and reload — that is expected, not broken.
 
-Check it worked: in TheHive, **Admin → Cortex** should show the server as
-connected.
+Then go to **Plugins** and look at the analyzer list. Resist enabling
+everything. Start with two or three that need no API key — `Classic_DNS`,
+`CryptoScamDB_CheckAPI`, `TalosReputation` are reasonable — and add
+key-based ones when you have keys. Analyzers that fail on every job fill the
+queue with noise and teach analysts to ignore it.
+
+Try one now: **Scan → Observable**, enter `8.8.8.8`, pick your enabled
+analyzers, submit. You should get a job with results in a few seconds.
+
+---
+
+## 4. Link them (2 min)
+
+```bash
+./scripts/link-iris-intelowl.sh
+```
+
+This mints an IntelOwl API token, verifies it, checks the IRIS worker can
+reach IntelOwl over the SOC network, and prints two values to paste into
+IRIS under **Advanced → Modules** → the IntelOwl module (it ships
+preinstalled).
+
+Both values also land in `credentials.txt`, so you are not scrolling back
+through terminal output later.
 
 ---
 
@@ -105,6 +120,17 @@ correlation rule firing after the repeats.
 
 That is the whole pipeline in miniature: agent → manager → rule → indexer →
 dashboard.
+
+Now connect it to case management:
+
+```bash
+./scripts/connect-wazuh-iris.sh
+```
+
+Re-run the failed-sudo loop and the same alert should appear in IRIS under
+**Alerts**. It arrives as an alert, not a case — you promote what matters.
+Auto-creating a case per Wazuh alert is how you end up with four hundred
+open cases nobody reads.
 
 ---
 
@@ -150,9 +176,9 @@ tuning backlog, ordered. Work top-down, and disable in
 `docker/config/wazuh/rules/local_rules.xml` so the change is in Git.
 
 **Automate one thing.** In Shuffle (`http://<your-host>:3001`), build the
-simplest useful workflow: Wazuh alert in → Cortex analyzer → if the verdict
-is malicious, create a TheHive case; if it is a known-benign source, close
-it. One workflow you trust beats ten you do not.
+simplest useful workflow: Wazuh alert in → IntelOwl analysis → if the
+verdict is malicious, promote the IRIS alert to a case; if it is a
+known-benign source, close it. One workflow you trust beats ten you do not.
 
 **Turn on SSO.** [sso.md](sso.md) — the realm, roles and clients are already
 provisioned.

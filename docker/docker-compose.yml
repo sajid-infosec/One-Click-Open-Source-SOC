@@ -2,9 +2,12 @@
 # One Click Open Source SOC - full stack
 #
 # Profiles:
-#   (none)          Wazuh + TheHive + Cortex + MISP and their dependencies.
-#                   This is the "core" tier and starts with a bare `up -d`.
+#   (none)          Wazuh + DFIR-IRIS + MISP and their dependencies. This is
+#                   the "core" tier and starts with a bare `up -d`.
 #   full            Everything, including Shuffle, Grafana, Keycloak, Suricata.
+#
+# IntelOwl (enrichment) is deployed as a second Compose project from its own
+# upstream files - see lib/intelowl.sh and docs/architecture.md for why.
 #   soar/viz/sso/ids
 #                   Individual add-ons, to grow the lab one piece at a time.
 #
@@ -44,11 +47,10 @@ volumes:
   wazuh_indexer_data:
   wazuh_dashboard_config:
   wazuh_dashboard_custom:
-  cassandra_data:
-  elasticsearch_data:
-  thehive_data:
-  thehive_index:
-  cortex_data:
+  iris_db:
+  iris_downloads:
+  iris_templates:
+  iris_server_data:
   misp_db:
   misp_files:
   misp_logs:
@@ -183,112 +185,149 @@ services:
     networks: [soc]
 
   # =========================================================================
-  # 3. CASE MANAGEMENT + ENRICHMENT - TheHive, Cortex, backends
+  # 3. CASE MANAGEMENT - DFIR-IRIS
   #
-  # One Elasticsearch instance serves both TheHive and Cortex. They use
-  # separate indices, and for a lab this saves several GB of heap. In
-  # production StrangeBee recommend separate instances - see docs/production-notes.md.
+  # Replaces TheHive, which left open source at version 5: StrangeBee's
+  # Community tier is capped at 2 users and 1 organisation, has no SSO of
+  # any kind, needs a licence key, and drops to read-only after a 14-day
+  # trial. IRIS is LGPL-3.0 with no tiers and no key. See LICENSING.md.
+  #
+  # These five services mirror the upstream deployment, which is the only
+  # one DFIR-IRIS support. Only nginx is published; Postgres and RabbitMQ
+  # stay on the internal network.
   # =========================================================================
 
-  cassandra:
+  iris-db:
     <<: [*restart, *logging]
-    image: cassandra:${CASSANDRA_VERSION:-4.1.11}
-    hostname: cassandra
-    container_name: soc-cassandra
+    image: ghcr.io/dfir-iris/iriswebapp_db:${IRIS_VERSION:-v2.4.29}
+    hostname: iris-db
+    container_name: soc-iris-db
     environment:
-      CASSANDRA_CLUSTER_NAME: thp
-      MAX_HEAP_SIZE: ${CASSANDRA_HEAP:-1G}
-      HEAP_NEWSIZE: 256M
-      CASSANDRA_DC: datacenter1
+      POSTGRES_USER: ${IRIS_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${IRIS_POSTGRES_PASSWORD}
+      POSTGRES_ADMIN_USER: ${IRIS_POSTGRES_ADMIN_USER:-raptor}
+      POSTGRES_ADMIN_PASSWORD: ${IRIS_POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_DB: ${IRIS_POSTGRES_DB:-iris_db}
     volumes:
-      - cassandra_data:/var/lib/cassandra
+      - iris_db:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "nodetool status | grep -q '^UN'"]
+      test: ["CMD-SHELL", "pg_isready -U ${IRIS_POSTGRES_USER:-postgres}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [soc]
+
+  iris-rabbitmq:
+    <<: [*restart, *logging]
+    image: rabbitmq:${RABBITMQ_VERSION:-3-management-alpine}
+    hostname: iris-rabbitmq
+    container_name: soc-iris-rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 20s
       timeout: 10s
-      retries: 20
-      start_period: 120s
+      retries: 10
+      start_period: 30s
     networks: [soc]
 
-  elasticsearch:
+  iris-app:
     <<: [*restart, *logging]
-    image: elasticsearch:${ELASTICSEARCH_VERSION:-8.19.15}
-    hostname: elasticsearch
-    container_name: soc-elasticsearch
-    ulimits:
-      memlock: { soft: -1, hard: -1 }
-      nofile: { soft: 65536, hard: 65536 }
-    environment:
-      discovery.type: single-node
-      cluster.name: soc
-      # Lab posture: no TLS, no auth on this instance. It is deliberately not
-      # published to the host - it lives on the internal Docker network only.
-      xpack.security.enabled: "false"
-      bootstrap.memory_lock: "true"
-      ES_JAVA_OPTS: "-Xms${ELASTICSEARCH_HEAP:-1g} -Xmx${ELASTICSEARCH_HEAP:-1g}"
-    volumes:
-      - elasticsearch_data:/usr/share/elasticsearch/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
-      interval: 20s
-      timeout: 10s
-      retries: 15
-      start_period: 90s
-    networks: [soc]
-
-  thehive:
-    <<: [*restart, *logging]
-    image: strangebee/thehive:${THEHIVE_VERSION:-5.7.3}
-    hostname: thehive
-    container_name: soc-thehive
+    image: ghcr.io/dfir-iris/iriswebapp_app:${IRIS_VERSION:-v2.4.29}
+    hostname: iris-app
+    container_name: soc-iris-app
+    command: ["nohup", "./iris-entrypoint.sh", "iriswebapp"]
     depends_on:
-      cassandra: { condition: service_healthy }
-      elasticsearch: { condition: service_healthy }
-    ports:
-      - "${THEHIVE_PORT:-9000}:9000"
+      iris-db: { condition: service_healthy }
+      iris-rabbitmq: { condition: service_healthy }
     environment:
-      JVM_OPTS: "-Xms${THEHIVE_HEAP:-1g} -Xmx${THEHIVE_HEAP:-1g}"
-    # These flags are the documented StrangeBee container interface; the
-    # entrypoint renders application.conf from them. To hand-manage the
-    # config instead, see docker/config/thehive/application.conf.example.
-    command:
-      - --secret
-      - ${THEHIVE_SECRET}
-      - --cql-hostnames
-      - cassandra
-      - --index-backend
-      - elasticsearch
-      - --es-hostnames
-      - elasticsearch
-      - --es-index-name
-      - thehive
+      DOCKERIZED: 1
+      POSTGRES_USER: ${IRIS_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${IRIS_POSTGRES_PASSWORD}
+      POSTGRES_ADMIN_USER: ${IRIS_POSTGRES_ADMIN_USER:-raptor}
+      POSTGRES_ADMIN_PASSWORD: ${IRIS_POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_DB: ${IRIS_POSTGRES_DB:-iris_db}
+      POSTGRES_SERVER: iris-db
+      POSTGRES_PORT: 5432
+      IRIS_SECRET_KEY: ${IRIS_SECRET_KEY}
+      IRIS_SECURITY_PASSWORD_SALT: ${IRIS_SECURITY_PASSWORD_SALT}
+      IRIS_UPSTREAM_SERVER: iris-app
+      IRIS_UPSTREAM_PORT: 8000
+      CELERY_BROKER: amqp://iris-rabbitmq
+      IRIS_AUTHENTICATION_TYPE: ${IRIS_AUTHENTICATION_TYPE:-local}
+      # Read only when the admin account is first created. Changing it later
+      # has no effect - IRIS ignores it once the user row exists.
+      IRIS_ADM_USERNAME: ${IRIS_ADM_USERNAME:-administrator}
+      IRIS_ADM_EMAIL: ${IRIS_ADM_EMAIL:-administrator@soc.local}
+      IRIS_ADM_PASSWORD: ${IRIS_ADM_PASSWORD}
+      IRIS_ADM_API_KEY: ${IRIS_ADM_API_KEY}
     volumes:
-      - thehive_data:/opt/thp/thehive/files
-      - thehive_index:/opt/thp/thehive/index
+      - ./config/iris/certificates/rootCA/irisRootCACert.pem:/etc/irisRootCACert.pem:ro
+      - ./config/iris/certificates:/home/iris/certificates:ro
+      - ./config/iris/certificates/ldap:/iriswebapp/certificates/ldap:ro
+      - iris_downloads:/home/iris/downloads
+      - iris_templates:/home/iris/user_templates
+      - iris_server_data:/home/iris/server_data
     networks: [soc]
 
-  cortex:
+  iris-worker:
     <<: [*restart, *logging]
-    image: thehiveproject/cortex:${CORTEX_VERSION:-4.0.1}
-    hostname: cortex
-    container_name: soc-cortex
+    image: ghcr.io/dfir-iris/iriswebapp_app:${IRIS_VERSION:-v2.4.29}
+    hostname: iris-worker
+    container_name: soc-iris-worker
+    command: ["./wait-for-iriswebapp.sh", "iris-app:8000", "./iris-entrypoint.sh", "iris-worker"]
     depends_on:
-      elasticsearch: { condition: service_healthy }
-    ports:
-      - "${CORTEX_PORT:-9001}:9001"
+      iris-db: { condition: service_healthy }
+      iris-rabbitmq: { condition: service_healthy }
+      iris-app: { condition: service_started }
     environment:
-      JVM_OPTS: "-Xms${CORTEX_HEAP:-1g} -Xmx${CORTEX_HEAP:-1g}"
-      job_directory: ${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}
-      # Picked up by application.conf via HOCON env substitution, so the
-      # secret never has to be baked into a config file in Git.
-      CORTEX_SECRET: ${CORTEX_SECRET}
+      DOCKERIZED: 1
+      IRIS_WORKER: 1
+      POSTGRES_USER: ${IRIS_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${IRIS_POSTGRES_PASSWORD}
+      POSTGRES_ADMIN_USER: ${IRIS_POSTGRES_ADMIN_USER:-raptor}
+      POSTGRES_ADMIN_PASSWORD: ${IRIS_POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_DB: ${IRIS_POSTGRES_DB:-iris_db}
+      POSTGRES_SERVER: iris-db
+      POSTGRES_PORT: 5432
+      IRIS_SECRET_KEY: ${IRIS_SECRET_KEY}
+      IRIS_SECURITY_PASSWORD_SALT: ${IRIS_SECURITY_PASSWORD_SALT}
+      IRIS_UPSTREAM_SERVER: iris-app
+      IRIS_UPSTREAM_PORT: 8000
+      CELERY_BROKER: amqp://iris-rabbitmq
     volumes:
-      - cortex_data:/var/lib/cortex
-      - ./config/cortex/application.conf:/etc/cortex/application.conf:ro
-      # Cortex runs each analyzer as its own container, so it needs the
-      # Docker socket. That is a privileged grant - see SECURITY.md.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}:${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}
+      - ./config/iris/certificates/rootCA/irisRootCACert.pem:/etc/irisRootCACert.pem:ro
+      - ./config/iris/certificates:/home/iris/certificates:ro
+      - ./config/iris/certificates/ldap:/iriswebapp/certificates/ldap:ro
+      - iris_downloads:/home/iris/downloads
+      - iris_templates:/home/iris/user_templates
+      - iris_server_data:/home/iris/server_data
+    networks: [soc]
+
+  iris-nginx:
+    <<: [*restart, *logging]
+    image: ghcr.io/dfir-iris/iriswebapp_nginx:${IRIS_VERSION:-v2.4.29}
+    hostname: iris-nginx
+    container_name: soc-iris-nginx
+    depends_on: [iris-app]
+    environment:
+      IRIS_UPSTREAM_SERVER: iris-app
+      IRIS_UPSTREAM_PORT: 8000
+      # Note: this value sets the LISTENER port inside the container as well
+      # as the host mapping. Both sides must match - it is substituted into
+      # nginx.conf at start. Do not try to remap just the host side.
+      INTERFACE_HTTPS_PORT: ${IRIS_PORT:-8445}
+      SERVER_NAME: ${SOC_HOST:-localhost}
+      CERT_FILENAME: iris_cert.pem
+      KEY_FILENAME: iris_key.pem
+      IRIS_AUTHENTICATION_TYPE: ${IRIS_AUTHENTICATION_TYPE:-local}
+    ports:
+      - "${IRIS_PORT:-8445}:${IRIS_PORT:-8445}"
+    volumes:
+      # The certificate upstream ships expired in December 2022. The
+      # installer generates a fresh CA and server certificate into this
+      # directory before first start.
+      - ./config/iris/certificates/web_certificates:/www/certs:ro
     networks: [soc]
 
   # =========================================================================

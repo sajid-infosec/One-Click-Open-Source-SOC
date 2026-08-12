@@ -9,10 +9,9 @@ the compose file or this repo's history.
 | Component | Variable | Default | Notes |
 |---|---|---|---|
 | Wazuh | `WAZUH_VERSION` | `4.14.7` | manager, indexer and dashboard move together |
-| TheHive | `THEHIVE_VERSION` | `5.7.3` | StrangeBee's own CI-tested pin |
-| Cortex | `CORTEX_VERSION` | `4.0.1` | image is still `thehiveproject/cortex` |
-| Cassandra | `CASSANDRA_VERSION` | `4.1.11` | TheHive supports 4.0.x–4.1.x |
-| Elasticsearch | `ELASTICSEARCH_VERSION` | `8.19.15` | Cortex 4.x requires ES 8 |
+| DFIR-IRIS | `IRIS_VERSION` | `v2.4.29` | app, db and nginx images move together |
+| IntelOwl | `INTELOWL_VERSION` | `v6.7.0` | also selects the cloned source tag |
+| RabbitMQ | `RABBITMQ_VERSION` | `3-management-alpine` | IRIS worker queue |
 | MISP core | `MISP_CORE_VERSION` | `v2.5.44` | `ghcr.io/misp/misp-docker/misp-core` |
 | MISP modules | `MISP_MODULES_VERSION` | `v3.0.9` | |
 | MariaDB | `MARIADB_VERSION` | `10.11` | MISP's database |
@@ -42,17 +41,26 @@ about when they pitch open source as free.
 
 ## Constraints worth knowing before you bump
 
-**Cortex and Elasticsearch are coupled.** Cortex 4.x dropped Elasticsearch 7
-entirely and requires ES 8. Cortex 3.2.1 and earlier require ES 7. There is
-no version of Cortex that supports OpenSearch, which is why this stack pulls
-in an Elastic-licensed image at all.
+**IRIS's three images move as a set.** `iriswebapp_app`, `iriswebapp_db` and
+`iriswebapp_nginx` all take `IRIS_VERSION`. Mixing them is untested upstream.
 
-**TheHive and Cortex share one Elasticsearch here.** Separate indices,
-shared instance — a lab trade-off that saves several GB of heap. If you bump
-one past the other's supported ES range, split them into two services first.
+**`IRIS_VERSION` matters more than most.** v2.4.29 is a security release —
+upstream's note is "fixes a set of security vulnerabilities". Do not pin
+backwards to 2.4.27 to match an older tutorial.
 
-**TheHive is on Java 11.** Keycloak 26 needs Java 17+. The native Linux path
-installs both deliberately; do not "tidy up" by removing one.
+**`INTELOWL_VERSION` selects source, not just an image.** It is the git tag
+cloned into `vendor/intelowl/`, and IntelOwl's containers bind-mount
+configuration from that checkout. Changing the variable without re-running
+the installer leaves the checkout stale. `--reset` or delete `vendor/` after
+bumping.
+
+**Do not set `ELASTICSEARCH_DSL_ENABLED=True` in IntelOwl.** It is optional
+and off deliberately: turning it on pulls an Elastic-licensed image back
+into a stack that currently has none. See LICENSING.md.
+
+**Redis 6.2.7 is pinned for a licensing reason, not a technical one.** It is
+the last BSD-licensed line before Redis moved to RSALv2/SSPL in 2024.
+IntelOwl pins it; leave it alone unless you have decided you do not care.
 
 **Wazuh components move as a set.** Manager, indexer and dashboard must share
 a version. Mixing them produces confusing template and API errors rather than
@@ -77,11 +85,10 @@ tracked by Git.
 
 ## Native package versions (Linux `--mode native`)
 
-TheHive and Cortex are no longer distributed through APT. StrangeBee retired
-their repositories in favour of direct downloads, so `linux/native-install.sh`
-resolves the current `.deb` URL from `manifest.json` at install time and only
-falls back to a constructed URL if that lookup fails. A patch release upstream
-therefore does not break the installer.
+Only Wazuh, Suricata, Grafana and Keycloak install natively. DFIR-IRIS,
+IntelOwl, MISP and Shuffle are containers on every platform, because none of
+them ships maintained native packaging — see `linux/native-install.sh` for
+the per-component reasoning.
 
 Wazuh's all-in-one script is fetched from the branch matching
 `WAZUH_VERSION` (for example `4.14`). Override with `WAZUH_INSTALL_BRANCH`

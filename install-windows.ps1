@@ -7,7 +7,7 @@
    .\install-windows.ps1 -Profile core   lighter stack for a 16 GB laptop
 
  Windows runs the whole stack in Docker Desktop on the WSL2 backend. There
- is no native path: Wazuh's indexer, TheHive, Cortex and MISP are all
+ is no native path: Wazuh's indexer, DFIR-IRIS, IntelOwl and MISP are all
  Linux-only server software. Running them in WSL2 containers is not a
  compromise, it is the supported way.
 
@@ -71,7 +71,7 @@ function Show-Banner {
     Write-Host '  / _ \ _ _  ___  / __| (_)_| |_    / __|/ _ \ / __|' -ForegroundColor Cyan
     Write-Host ' | (_) | '' \/ -_)| (__| | / _| / /  \__ \ (_) | (__ ' -ForegroundColor Cyan
     Write-Host '  \___/|_||_\___| \___|_|_\__|_\_\  |___/\___/ \___|' -ForegroundColor Cyan
-    Write-Host '  One Click Open Source SOC - Wazuh . Suricata . TheHive . Cortex' -ForegroundColor DarkGray
+    Write-Host '  One Click Open Source SOC - Wazuh . Suricata . DFIR-IRIS . IntelOwl' -ForegroundColor DarkGray
     Write-Host '  MISP . Shuffle . Grafana . Keycloak' -ForegroundColor DarkGray
     Write-Host ''
 }
@@ -223,6 +223,28 @@ function Ask-YesNo {
 
 function New-Password([int] $Length = 24) {
     $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.ToCharArray()
+    $bytes = New-Object 'System.Byte[]' $Length
+    $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $rng.GetBytes($bytes)
+    -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+}
+
+# Guaranteed to satisfy a mixed-case-plus-digit policy. DFIR-IRIS seeds its
+# default at 12 chars with an upper, a lower and a digit; "almost always
+# passes" is not good enough for an unattended installer.
+function New-PolicyPassword([int] $Length = 24) {
+    for ($i = 0; $i -lt 20; $i++) {
+        $pw = New-Password $Length
+        if ($pw -cmatch '[A-Z]' -and $pw -cmatch '[a-z]' -and $pw -match '[0-9]') { return $pw }
+    }
+    return ('Soc' + (New-Password ($Length - 5)) + 'A1')
+}
+
+# IntelOwl validates DJANGO_SECRET against ^[a-z0-9!@#$%^&*(-_=+)]{50,}$ and
+# silently regenerates it if the check fails, which would invalidate every
+# session on restart. The lowercase-alphanumeric subset satisfies it.
+function New-LowerAlnum([int] $Length = 50) {
+    $chars = 'abcdefghijklmnopqrstuvwxyz0123456789'.ToCharArray()
     $bytes = New-Object 'System.Byte[]' $Length
     $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $rng.GetBytes($bytes)
@@ -424,9 +446,9 @@ function Invoke-Interview {
 @'
 
   Profiles:
-    full   all nine components (Wazuh, Suricata, TheHive, Cortex, MISP,
+    full   all nine components (Wazuh, Suricata, DFIR-IRIS, IntelOwl, MISP,
            Shuffle, Grafana, Keycloak) - about 24 GB to be comfortable
-    core   Wazuh + TheHive + Cortex + MISP only - about 10 GB
+    core   Wazuh + DFIR-IRIS + IntelOwl + MISP only - about 12 GB
 
 '@ | Write-Host
 
@@ -451,6 +473,11 @@ function Invoke-Interview {
         @{ Key = 'WAZUH_INDEXER_PASSWORD';   Prompt = 'Wazuh indexer admin password' },
         @{ Key = 'WAZUH_API_PASSWORD';       Prompt = 'Wazuh API password (user wazuh-wui)' },
         @{ Key = 'WAZUH_DASHBOARD_PASSWORD'; Prompt = 'Wazuh dashboard service password' },
+        @{ Key = 'IRIS_ADM_PASSWORD';             Prompt = 'DFIR-IRIS administrator password'; Policy = $true },
+        @{ Key = 'IRIS_POSTGRES_PASSWORD';        Prompt = 'IRIS database password' },
+        @{ Key = 'IRIS_POSTGRES_ADMIN_PASSWORD';  Prompt = 'IRIS database admin password' },
+        @{ Key = 'INTELOWL_ADMIN_PASSWORD';       Prompt = 'IntelOwl admin password'; Policy = $true },
+        @{ Key = 'INTELOWL_DB_PASSWORD';          Prompt = 'IntelOwl database password' },
         @{ Key = 'MISP_ADMIN_PASSWORD';      Prompt = 'MISP admin password' },
         @{ Key = 'MISP_DB_PASSWORD';         Prompt = 'MISP database password' },
         @{ Key = 'MISP_DB_ROOT_PASSWORD';    Prompt = 'MISP database root password' },
@@ -462,16 +489,42 @@ function Invoke-Interview {
 
     foreach ($s in $secrets) {
         if ($script:Cfg.ContainsKey($s.Key) -and $script:Cfg[$s.Key]) { continue }
+        $usePolicy = ($s.ContainsKey('Policy') -and $s.Policy)
         if ($auto -eq 'yes' -or -not (Test-Interactive)) {
-            $script:Cfg[$s.Key] = New-Password 24
+            $script:Cfg[$s.Key] = if ($usePolicy) { New-PolicyPassword 24 } else { New-Password 24 }
         } else {
             $reply = Read-HostWithTimeout -Prompt ("? {0} [Enter = auto-generate]: " -f $s.Prompt) -Seconds $Timeout -Secret
-            if ([string]::IsNullOrWhiteSpace($reply)) { $reply = New-Password 24 }
+            if ([string]::IsNullOrWhiteSpace($reply)) {
+                $reply = if ($usePolicy) { New-PolicyPassword 24 } else { New-Password 24 }
+            }
             $script:Cfg[$s.Key] = $reply
         }
     }
-    if ($auto -eq 'yes') { Write-Ok 'Generated 10 unique passwords' }
+    if ($auto -eq 'yes') { Write-Ok 'Generated 15 unique passwords' }
 
+    # DFIR-IRIS builds its database URI by naive string formatting, so a
+    # password containing + / # or @ breaks the connection outright.
+    foreach ($k in @('IRIS_POSTGRES_PASSWORD', 'IRIS_POSTGRES_ADMIN_PASSWORD')) {
+        if ($script:Cfg[$k] -match '[+/#@]') {
+            Write-Warn "$k contains a character IRIS cannot use in a connection URI - regenerating."
+            $script:Cfg[$k] = New-Password 24
+        }
+    }
+
+    Set-CfgDefault 'IRIS_ADM_USERNAME'           'administrator'
+    Set-CfgDefault 'IRIS_ADM_EMAIL'              'administrator@soc.local'
+    Set-CfgDefault 'IRIS_ADM_API_KEY'            (New-Password 64)
+    Set-CfgDefault 'IRIS_SECRET_KEY'             (New-Password 60)
+    Set-CfgDefault 'IRIS_SECURITY_PASSWORD_SALT' (New-Password 60)
+    Set-CfgDefault 'IRIS_AUTHENTICATION_TYPE'    'local'
+    Set-CfgDefault 'IRIS_POSTGRES_USER'          'postgres'
+    Set-CfgDefault 'IRIS_POSTGRES_ADMIN_USER'    'raptor'
+    Set-CfgDefault 'IRIS_POSTGRES_DB'            'iris_db'
+    Set-CfgDefault 'INTELOWL_ADMIN_USER'         'admin'
+    Set-CfgDefault 'INTELOWL_ADMIN_EMAIL'        'admin@soc.local'
+    Set-CfgDefault 'INTELOWL_DB_USER'            'intelowl'
+    Set-CfgDefault 'INTELOWL_DB_NAME'            'intel_owl_db'
+    Set-CfgDefault 'INTELOWL_DJANGO_SECRET'      (New-LowerAlnum 50)
     Set-CfgDefault 'MISP_ADMIN_EMAIL'            'admin@soc.local'
     Set-CfgDefault 'MISP_ORG_NAME'               'OneClickSOC'
     Set-CfgDefault 'MISP_ADMIN_KEY'              (New-Password 40)
@@ -483,16 +536,13 @@ function Invoke-Interview {
     Set-CfgDefault 'SHUFFLE_OPENSEARCH_PASSWORD' (New-Password 24)
     Set-CfgDefault 'GRAFANA_ADMIN_USER'          'admin'
     Set-CfgDefault 'KEYCLOAK_ADMIN_USER'         'admin'
-    Set-CfgDefault 'THEHIVE_SECRET'              (New-Password 64)
-    Set-CfgDefault 'CORTEX_SECRET'               (New-Password 64)
-    Set-CfgDefault 'CORTEX_JOB_DIRECTORY'        '/tmp/cortex-jobs'
 
     # Ports
     $ports = @{
         WAZUH_DASHBOARD_PORT = '8443'; WAZUH_INDEXER_PORT = '9200'
         WAZUH_API_PORT       = '55000'; WAZUH_AGENT_PORT  = '1514'
         WAZUH_ENROLL_PORT    = '1515'; WAZUH_SYSLOG_PORT  = '514'
-        THEHIVE_PORT         = '9000'; CORTEX_PORT        = '9001'
+        IRIS_PORT            = '8445'; INTELOWL_PORT      = '8001'
         MISP_HTTP_PORT       = '8081'; MISP_HTTPS_PORT    = '8444'
         SHUFFLE_HTTP_PORT    = '3001'; SHUFFLE_HTTPS_PORT = '3443'
         GRAFANA_PORT         = '3000'; KEYCLOAK_PORT      = '8082'
@@ -503,8 +553,8 @@ function Invoke-Interview {
     if ($custom -eq 'yes') {
         foreach ($p in @(
             @{ Key = 'WAZUH_DASHBOARD_PORT'; Prompt = 'Wazuh dashboard port' },
-            @{ Key = 'THEHIVE_PORT';         Prompt = 'TheHive port' },
-            @{ Key = 'CORTEX_PORT';          Prompt = 'Cortex port' },
+            @{ Key = 'IRIS_PORT';            Prompt = 'DFIR-IRIS port' },
+            @{ Key = 'INTELOWL_PORT';        Prompt = 'IntelOwl port' },
             @{ Key = 'MISP_HTTPS_PORT';      Prompt = 'MISP HTTPS port' },
             @{ Key = 'SHUFFLE_HTTP_PORT';    Prompt = 'Shuffle port' },
             @{ Key = 'GRAFANA_PORT';         Prompt = 'Grafana port' },
@@ -529,25 +579,23 @@ function Set-JvmHeaps {
     [void][long]::TryParse($dmemRaw, [ref]$dmem)
     $gb = if ($dmem -gt 0) { [math]::Round($dmem / 1GB, 0) } else { 16 }
 
-    if     ($gb -ge 32) { $h = @('4g','2g','2g','1g','2G','1g') }
-    elseif ($gb -ge 24) { $h = @('3g','2g','1g','1g','1G','1g') }
-    elseif ($gb -ge 16) { $h = @('2g','1g','1g','1g','1G','512m') }
-    else                { $h = @('1g','1g','768m','768m','768M','512m') }
+    # Only two JVMs left: the Wazuh indexer and Shuffle's OpenSearch.
+    if     ($gb -ge 32) { $h = @('4g','2g') }
+    elseif ($gb -ge 24) { $h = @('3g','1g') }
+    elseif ($gb -ge 16) { $h = @('2g','1g') }
+    else                { $h = @('1g','512m') }
 
     Set-CfgDefault 'WAZUH_INDEXER_HEAP'      $h[0]
-    Set-CfgDefault 'ELASTICSEARCH_HEAP'      $h[1]
-    Set-CfgDefault 'THEHIVE_HEAP'            $h[2]
-    Set-CfgDefault 'CORTEX_HEAP'             $h[3]
-    Set-CfgDefault 'CASSANDRA_HEAP'          $h[4]
-    Set-CfgDefault 'SHUFFLE_OPENSEARCH_HEAP' $h[5]
-    Write-Info "JVM heaps sized for $gb GB of Docker memory (indexer $($h[0]), ES $($h[1]))"
+    Set-CfgDefault 'SHUFFLE_OPENSEARCH_HEAP' $h[1]
+    Write-Info "JVM heaps sized for $gb GB of Docker memory (Wazuh indexer $($h[0]))"
 }
 
 function Save-EnvFile {
     # Pinned versions. Bump one at a time - see docs/versions.md.
     $versions = @{
-        WAZUH_VERSION = '4.14.7'; THEHIVE_VERSION = '5.7.3'; CORTEX_VERSION = '4.0.1'
-        CASSANDRA_VERSION = '4.1.11'; ELASTICSEARCH_VERSION = '8.19.15'
+        WAZUH_VERSION = '4.14.7'
+        IRIS_VERSION = 'v2.4.29'; INTELOWL_VERSION = 'v6.7.0'
+        RABBITMQ_VERSION = '3-management-alpine'
         MISP_CORE_VERSION = 'v2.5.44'; MISP_MODULES_VERSION = 'v3.0.9'
         MARIADB_VERSION = '10.11'; VALKEY_VERSION = '7.2'
         SHUFFLE_VERSION = 'latest'; SHUFFLE_OPENSEARCH_VERSION = '3.2.0'
@@ -679,6 +727,226 @@ function New-KeycloakRealm {
     Write-Ok "Rendered Keycloak realm for host $(Get-Cfg 'SOC_HOST')"
 }
 
+function New-IrisCertificate {
+    Write-Step 'DFIR-IRIS certificate'
+
+    $certRoot = Join-Path $DockerDir 'config\iris\certificates'
+    $web = Join-Path $certRoot 'web_certificates'
+    $ca  = Join-Path $certRoot 'rootCA'
+    foreach ($d in @($web, $ca, (Join-Path $certRoot 'ldap'))) {
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+    }
+
+    if ((Test-Path (Join-Path $web 'iris_cert.pem')) -and
+        (Test-Path (Join-Path $web 'iris_key.pem')) -and -not $Reset) {
+        Write-Skip 'IRIS certificate already generated'
+        return $true
+    }
+
+    # Upstream ships a self-signed certificate that expired in December 2022.
+    # nginx starts happily with it and every browser then refuses to connect,
+    # which is a baffling first-run failure. Generate a real one instead.
+    $h = Get-Cfg 'SOC_HOST' 'localhost'
+    $ipRef = [ref]([System.Net.IPAddress]::Loopback)
+    $san = if ([System.Net.IPAddress]::TryParse($h, $ipRef)) {
+        "IP:$h,DNS:localhost,DNS:iris-nginx,IP:127.0.0.1"
+    } else {
+        "DNS:$h,DNS:localhost,DNS:iris-nginx,IP:127.0.0.1"
+    }
+
+    Write-Info "Generating a CA and server certificate for $h"
+
+    # Windows has no openssl, so borrow one from a container.
+    $script = @'
+set -e
+openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes   -keyout /certs/rootCA/irisRootCAKey.pem -out /certs/rootCA/irisRootCACert.pem   -subj "/C=XX/O=One Click Open Source SOC/CN=One Click SOC Lab CA"
+openssl req -newkey rsa:2048 -nodes   -keyout /certs/web_certificates/iris_key.pem -out /tmp/iris.csr   -subj "/C=XX/O=One Click Open Source SOC/CN=${CN}"
+printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\n" "$SAN" > /tmp/ext.cnf
+openssl x509 -req -in /tmp/iris.csr -days 825 -sha256   -CA /certs/rootCA/irisRootCACert.pem -CAkey /certs/rootCA/irisRootCAKey.pem   -CAcreateserial -out /certs/web_certificates/iris_cert.pem -extfile /tmp/ext.cnf
+'@ -replace "`r`n", "`n"
+
+    & docker run --rm -v "${certRoot}:/certs" -e "SAN=$san" -e "CN=$h" `
+        'alpine/openssl:latest' sh -c $script 2>&1 | Out-Null
+
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $web 'iris_cert.pem'))) {
+        Write-Err 'Could not generate the IRIS certificate.'
+        return $false
+    }
+    Write-Ok 'IRIS certificate valid for 825 days'
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# IntelOwl - a separate Compose project from its own upstream checkout.
+# See lib/intelowl.sh for the reasoning; this mirrors it.
+# ---------------------------------------------------------------------------
+
+function Invoke-IntelOwlCompose {
+    param([string[]] $Arguments)
+    $dir = Join-Path $SocRoot 'vendor\intelowl'
+    if (-not (Test-Path $dir)) { return 1 }
+    Push-Location $dir
+    try {
+        $all = @('compose', '--project-directory', 'docker',
+                 '-f', 'docker/default.yml',
+                 '-f', 'docker/postgres.override.yml',
+                 '-f', 'docker/redis.override.yml',
+                 '-f', 'docker/soc.override.yml',
+                 '-p', 'intelowl') + $Arguments
+        & docker @all
+        return $LASTEXITCODE
+    } finally { Pop-Location }
+}
+
+function Install-IntelOwl {
+    Write-Step 'IntelOwl (enrichment)'
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Err 'git is required to fetch IntelOwl. Install it from https://git-scm.com/download/win'
+        return $false
+    }
+
+    $dir = Join-Path $SocRoot 'vendor\intelowl'
+    $tag = Get-Cfg 'INTELOWL_VERSION' 'v6.7.0'
+
+    if (Test-Path (Join-Path $dir '.git')) {
+        Write-Skip "IntelOwl checkout already present"
+    } else {
+        Write-Info "Cloning IntelOwl $tag (shallow)"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dir) | Out-Null
+        & git clone --depth 1 --branch $tag 'https://github.com/intelowlproject/IntelOwl.git' $dir 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Err "Could not clone IntelOwl $tag"; return $false }
+        Write-Ok "IntelOwl $tag checked out"
+    }
+
+    $d = Join-Path $dir 'docker'
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $nl = "`n"
+
+    [System.IO.File]::WriteAllText((Join-Path $d '.env'),
+        "REACT_APP_INTELOWL_VERSION=$tag$nl", $utf8)
+
+    $appEnv = @(
+        "DJANGO_SECRET=$(Get-Cfg 'INTELOWL_DJANGO_SECRET')",
+        'DB_HOST=postgres', 'DB_PORT=5432',
+        "DB_USER=$(Get-Cfg 'INTELOWL_DB_USER' 'intelowl')",
+        "DB_PASSWORD=$(Get-Cfg 'INTELOWL_DB_PASSWORD')",
+        'DB_SSL=False',
+        "DB_NAME=$(Get-Cfg 'INTELOWL_DB_NAME' 'intel_owl_db')",
+        'OLD_JOBS_RETENTION_DAYS=14',
+        "INTELOWL_WEB_CLIENT_DOMAIN=$(Get-Cfg 'SOC_HOST' 'localhost')",
+        'DEFAULT_FROM_EMAIL=intelowl@soc.local', 'DEFAULT_EMAIL=intelowl@soc.local',
+        'LOCAL_STORAGE=True', 'STAGE=production', 'DEBUG=False',
+        'LDAP_ENABLED=False', 'RADIUS_AUTH_ENABLED=False',
+        'HTTPS_ENABLED=not_enabled', 'PUBLIC_DEPLOYMENT=False',
+        'BROKER_URL=redis://redis:6379/1', 'WEBSOCKETS_URL=redis://redis:6379/0',
+        '# Elasticsearch stays off - this is why the stack has no',
+        '# Elastic-licensed component in it.',
+        'ELASTICSEARCH_DSL_ENABLED=False', 'ELASTICSEARCH_BI_ENABLED=False',
+        'TEST_IP=8.8.8.8', 'TEST_DOMAIN=www.google.com',
+        'TEST_URL=https://www.google.com/search?test',
+        'TEST_MD5=446c5fbb11b9ce058450555c1c27153c'
+    ) -join $nl
+    [System.IO.File]::WriteAllText((Join-Path $d 'env_file_app'), $appEnv + $nl, $utf8)
+
+    $pgEnv = @(
+        "POSTGRES_PASSWORD=$(Get-Cfg 'INTELOWL_DB_PASSWORD')",
+        "POSTGRES_USER=$(Get-Cfg 'INTELOWL_DB_USER' 'intelowl')",
+        "POSTGRES_DB=$(Get-Cfg 'INTELOWL_DB_NAME' 'intel_owl_db')"
+    ) -join $nl
+    [System.IO.File]::WriteAllText((Join-Path $d 'env_file_postgres'), $pgEnv + $nl, $utf8)
+
+    $override = @"
+# Generated by One Click Open Source SOC - do not edit by hand.
+networks:
+  soc:
+    name: $(Get-Cfg 'SOC_NETWORK' 'soc-net')
+    external: true
+
+services:
+  postgres:
+    networks: [soc]
+  redis:
+    networks: [soc]
+  uwsgi:
+    networks: [soc]
+  daphne:
+    networks: [soc]
+  celery_beat:
+    networks: [soc]
+  celery_worker_default:
+    networks: [soc]
+  nginx:
+    networks: [soc]
+    ports:
+      - "$(Get-Cfg 'INTELOWL_PORT' '8001'):80"
+"@ -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText((Join-Path $d 'soc.override.yml'), $override, $utf8)
+
+    Write-Ok 'Wrote IntelOwl env files and network override'
+
+    & docker network inspect (Get-Cfg 'SOC_NETWORK' 'soc-net') 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { & docker network create (Get-Cfg 'SOC_NETWORK' 'soc-net') 2>&1 | Out-Null }
+
+    if (-not $NoPull) {
+        Write-Info 'Pulling IntelOwl images'
+        Invoke-IntelOwlCompose @('pull', '--quiet') | Out-Null
+    }
+
+    $code = Invoke-IntelOwlCompose @('up', '-d')
+    if ($code -ne 0) { Write-Err 'IntelOwl failed to start.'; return $false }
+    Write-Ok 'IntelOwl containers created'
+
+    Wait-ForIntelOwl
+    New-IntelOwlAdmin
+    return $true
+}
+
+function Wait-ForIntelOwl {
+    # First boot runs a long chain of Django migrations - upstream sets the
+    # uwsgi healthcheck start_period to 300s for exactly this reason.
+    Write-Host -NoNewline '  waiting for IntelOwl migrations ' -ForegroundColor DarkGray
+    $deadline = (Get-Date).AddSeconds(420)
+    while ((Get-Date) -lt $deadline) {
+        $state = & docker inspect -f '{{.State.Health.Status}}' intelowl_uwsgi 2>$null
+        if ($state -eq 'healthy') { Write-Host ' ready' -ForegroundColor Green; return $true }
+        Write-Host -NoNewline '.'
+        Start-Sleep -Seconds 10
+    }
+    Write-Host ' still migrating' -ForegroundColor Yellow
+    return $false
+}
+
+function New-IntelOwlAdmin {
+    # IntelOwl has no env var for the first admin. This is the same
+    # create_superuser call their own dev entrypoint uses, made idempotent.
+    $py = @'
+import os
+from django.contrib.auth import get_user_model
+User = get_user_model()
+u = os.environ["SOC_IO_USER"]
+if User.objects.filter(username=u).first() is None:
+    User.objects.create_superuser(u, os.environ["SOC_IO_EMAIL"], os.environ["SOC_IO_PASS"])
+    print("created")
+else:
+    print("exists")
+'@ -replace "`r`n", "`n"
+
+    # PowerShell has no "< file" input redirection, so pipe it in.
+    $py | & docker exec -i `
+        -e "SOC_IO_USER=$(Get-Cfg 'INTELOWL_ADMIN_USER' 'admin')" `
+        -e "SOC_IO_EMAIL=$(Get-Cfg 'INTELOWL_ADMIN_EMAIL' 'admin@soc.local')" `
+        -e "SOC_IO_PASS=$(Get-Cfg 'INTELOWL_ADMIN_PASSWORD')" `
+        intelowl_uwsgi python3 manage.py shell 2>&1 | Out-Null
+
+    if ($LASTEXITCODE -eq 0) {
+        Write-Ok "IntelOwl admin ready ($(Get-Cfg 'INTELOWL_ADMIN_USER' 'admin'))"
+    } else {
+        Write-Warn 'Could not create the IntelOwl admin automatically. Create it with:'
+        Write-Warn '  docker exec -ti intelowl_uwsgi python3 manage.py createsuperuser'
+    }
+}
+
 function Invoke-StackUp {
     if (-not $NoPull) {
         Write-Step 'Pulling images'
@@ -699,12 +967,12 @@ function Invoke-StackUp {
 
 function Wait-ForStack {
     Write-Step 'Waiting for services'
-    Write-Info 'Cassandra and the search engines take a few minutes on first boot.'
+    Write-Info 'IRIS migrations and the MISP first boot take a few minutes.'
 
     [void](Wait-ForUrl "https://localhost:$(Get-Cfg 'WAZUH_INDEXER_PORT')"   300 'Wazuh indexer')
     [void](Wait-ForUrl "https://localhost:$(Get-Cfg 'WAZUH_DASHBOARD_PORT')" 300 'Wazuh dashboard')
-    [void](Wait-ForUrl "http://localhost:$(Get-Cfg 'THEHIVE_PORT')"          420 'TheHive')
-    [void](Wait-ForUrl "http://localhost:$(Get-Cfg 'CORTEX_PORT')"           300 'Cortex')
+    [void](Wait-ForUrl "https://localhost:$(Get-Cfg 'IRIS_PORT')"            420 'DFIR-IRIS')
+    [void](Wait-ForUrl "http://localhost:$(Get-Cfg 'INTELOWL_PORT')"         300 'IntelOwl')
     [void](Wait-ForUrl "https://localhost:$(Get-Cfg 'MISP_HTTPS_PORT')"      600 'MISP')
 
     if ((Get-Cfg 'SOC_PROFILE' 'full') -eq 'full') {
@@ -739,8 +1007,10 @@ function Save-Credentials {
 
     Add-Cred 'Wazuh dashboard' "https://${h}:$(Get-Cfg 'WAZUH_DASHBOARD_PORT')" 'admin' (Get-Cfg 'WAZUH_INDEXER_PASSWORD')
     Add-Cred 'Wazuh API'       "https://${h}:$(Get-Cfg 'WAZUH_API_PORT')"       'wazuh-wui' (Get-Cfg 'WAZUH_API_PASSWORD')
-    Add-Cred 'TheHive'         "http://${h}:$(Get-Cfg 'THEHIVE_PORT')"          'admin@thehive.local' 'secret (first-run default - change it immediately)'
-    Add-Cred 'Cortex'          "http://${h}:$(Get-Cfg 'CORTEX_PORT')"           '(create on first run)' '(create on first run)'
+    Add-Cred 'DFIR-IRIS'       "https://${h}:$(Get-Cfg 'IRIS_PORT')"           (Get-Cfg 'IRIS_ADM_USERNAME') (Get-Cfg 'IRIS_ADM_PASSWORD')
+    [void]$sb.AppendLine("  IRIS API key: $(Get-Cfg 'IRIS_ADM_API_KEY')")
+    [void]$sb.AppendLine('')
+    Add-Cred 'IntelOwl'        "http://${h}:$(Get-Cfg 'INTELOWL_PORT')"         (Get-Cfg 'INTELOWL_ADMIN_USER') (Get-Cfg 'INTELOWL_ADMIN_PASSWORD')
     Add-Cred 'MISP'            "https://${h}:$(Get-Cfg 'MISP_HTTPS_PORT')"      (Get-Cfg 'MISP_ADMIN_EMAIL') (Get-Cfg 'MISP_ADMIN_PASSWORD')
     [void]$sb.AppendLine("  MISP API key: $(Get-Cfg 'MISP_ADMIN_KEY')")
     [void]$sb.AppendLine('')
@@ -754,12 +1024,15 @@ function Save-Credentials {
     }
 
     [void]$sb.AppendLine('-------------------------------------------------------------------')
-    [void]$sb.AppendLine('TheHive ships with admin@thehive.local / secret on first boot.')
-    [void]$sb.AppendLine('Change it before you put anything real in this lab.')
+    [void]$sb.AppendLine('DFIR-IRIS prints the administrator password to its own log on first')
+    [void]$sb.AppendLine('boot, whether or not you set one. Scrub it once you are in:')
+    [void]$sb.AppendLine('  docker logs soc-iris-app | findstr create_safe_admin')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Cortex has no default account: open it, create the first superadmin,')
-    [void]$sb.AppendLine('then an organisation, then a user with read/analyze/orgadmin roles')
-    [void]$sb.AppendLine('for TheHive to authenticate as.')
+    [void]$sb.AppendLine('The IRIS admin password is applied only at FIRST start. Changing it in')
+    [void]$sb.AppendLine('.env later has no effect - rotate it in the UI instead.')
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('IntelOwl issues API tokens per user from the GUI under')
+    [void]$sb.AppendLine('API Access/Sessions, or via POST /api/auth/apiaccess.')
 
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($script:CredFile, $sb.ToString(), $utf8)
@@ -784,8 +1057,8 @@ function Show-Summary {
     Write-Host 'Credentials are in credentials.txt.' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host ("  {0,-18} https://{1}:{2}" -f 'Wazuh dashboard', $h, (Get-Cfg 'WAZUH_DASHBOARD_PORT'))
-    Write-Host ("  {0,-18} http://{1}:{2}"  -f 'TheHive',         $h, (Get-Cfg 'THEHIVE_PORT'))
-    Write-Host ("  {0,-18} http://{1}:{2}"  -f 'Cortex',          $h, (Get-Cfg 'CORTEX_PORT'))
+    Write-Host ("  {0,-18} https://{1}:{2}" -f 'DFIR-IRIS',       $h, (Get-Cfg 'IRIS_PORT'))
+    Write-Host ("  {0,-18} http://{1}:{2}"  -f 'IntelOwl',        $h, (Get-Cfg 'INTELOWL_PORT'))
     Write-Host ("  {0,-18} https://{1}:{2}" -f 'MISP',            $h, (Get-Cfg 'MISP_HTTPS_PORT'))
     if ((Get-Cfg 'SOC_PROFILE' 'full') -eq 'full') {
         Write-Host ("  {0,-18} http://{1}:{2}" -f 'Shuffle',  $h, (Get-Cfg 'SHUFFLE_HTTP_PORT'))
@@ -798,6 +1071,7 @@ function Show-Summary {
     .\scripts\status.ps1        what is running, and on which port
     docs\first-run.md           the 20-minute guided tour
     docs\enroll-agents.md       get real telemetry in
+    LICENSING.md                every component, licence and OSI status
 
   Browsers will warn about the self-signed certificates. That is expected
   for a lab; docs\troubleshooting.md covers replacing them.
@@ -822,8 +1096,12 @@ function Main {
 
     if (-not (New-WazuhCertificates)) { Stop-WithError 'Certificate generation failed.' }
     if (-not (New-InternalUsers))     { Stop-WithError 'Could not prepare indexer users.' }
+    if (-not (New-IrisCertificate))   { Stop-WithError 'IRIS certificate generation failed.' }
     New-KeycloakRealm
     if (-not (Invoke-StackUp))        { Stop-WithError 'Stack failed to start.' }
+    if (-not (Install-IntelOwl)) {
+        Write-Warn 'IntelOwl did not come up cleanly; the rest of the stack is unaffected.'
+    }
     Wait-ForStack
 
     Save-Credentials

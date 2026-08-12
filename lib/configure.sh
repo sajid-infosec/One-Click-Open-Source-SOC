@@ -49,9 +49,9 @@ EOT
   cat <<'EOT'
 
   Profiles:
-    full   all nine components (Wazuh, Suricata, TheHive, Cortex, MISP,
+    full   all nine components (Wazuh, Suricata, DFIR-IRIS, IntelOwl, MISP,
            Shuffle, Grafana, Keycloak) - about 24 GB RAM to be comfortable
-    core   Wazuh + TheHive + Cortex + MISP only - about 10 GB
+    core   Wazuh + DFIR-IRIS + IntelOwl + MISP only - about 12 GB
 
 EOT
 
@@ -86,6 +86,11 @@ EOT
     : "${WAZUH_INDEXER_PASSWORD:=$(gen_password 24)}"
     : "${WAZUH_API_PASSWORD:=$(gen_password 24)}"
     : "${WAZUH_DASHBOARD_PASSWORD:=$(gen_password 24)}"
+    : "${IRIS_ADM_PASSWORD:=$(gen_password_policy 24)}"
+    : "${IRIS_POSTGRES_PASSWORD:=$(gen_password 24)}"
+    : "${IRIS_POSTGRES_ADMIN_PASSWORD:=$(gen_password 24)}"
+    : "${INTELOWL_ADMIN_PASSWORD:=$(gen_password_policy 24)}"
+    : "${INTELOWL_DB_PASSWORD:=$(gen_password 24)}"
     : "${MISP_ADMIN_PASSWORD:=$(gen_password 24)}"
     : "${MISP_DB_PASSWORD:=$(gen_password 24)}"
     : "${MISP_DB_ROOT_PASSWORD:=$(gen_password 24)}"
@@ -93,11 +98,16 @@ EOT
     : "${GRAFANA_ADMIN_PASSWORD:=$(gen_password 24)}"
     : "${KEYCLOAK_ADMIN_PASSWORD:=$(gen_password 24)}"
     : "${KEYCLOAK_DB_PASSWORD:=$(gen_password 24)}"
-    log_ok "Generated 10 unique passwords"
+    log_ok "Generated 15 unique passwords"
   else
     ask_secret WAZUH_INDEXER_PASSWORD   "Wazuh indexer admin password"
     ask_secret WAZUH_API_PASSWORD       "Wazuh API password (user wazuh-wui)"
     ask_secret WAZUH_DASHBOARD_PASSWORD "Wazuh dashboard service password"
+    ask_secret IRIS_ADM_PASSWORD        "DFIR-IRIS administrator password"
+    ask_secret IRIS_POSTGRES_PASSWORD   "IRIS database password"
+    ask_secret IRIS_POSTGRES_ADMIN_PASSWORD "IRIS database admin password"
+    ask_secret INTELOWL_ADMIN_PASSWORD  "IntelOwl admin password"
+    ask_secret INTELOWL_DB_PASSWORD     "IntelOwl database password"
     ask_secret MISP_ADMIN_PASSWORD      "MISP admin password"
     ask_secret MISP_DB_PASSWORD         "MISP database password"
     ask_secret MISP_DB_ROOT_PASSWORD    "MISP database root password"
@@ -114,7 +124,29 @@ EOT
     WAZUH_INDEXER_PASSWORD="$(gen_password 24)"
   fi
 
+  # DFIR-IRIS builds its database URI by naive string formatting, so a
+  # password containing + / # or @ breaks the connection string. gen_password
+  # is alphanumeric, but a hand-entered one might not be - check and warn.
+  case "${IRIS_POSTGRES_PASSWORD}${IRIS_POSTGRES_ADMIN_PASSWORD}" in
+    *[+/#@]*)
+      log_warn "An IRIS database password contains one of + / # @"
+      log_warn "IRIS builds its connection URI by string interpolation and will fail."
+      log_warn "Regenerating both as alphanumeric."
+      IRIS_POSTGRES_PASSWORD="$(gen_password 24)"
+      IRIS_POSTGRES_ADMIN_PASSWORD="$(gen_password 24)"
+      ;;
+  esac
+
   # Identities and API keys nobody should have to think about.
+  : "${IRIS_ADM_USERNAME:=administrator}"
+  : "${IRIS_ADM_EMAIL:=administrator@soc.local}"
+  : "${IRIS_ADM_API_KEY:=$(gen_password 64)}"
+  : "${IRIS_SECRET_KEY:=$(gen_password 60)}"
+  : "${IRIS_SECURITY_PASSWORD_SALT:=$(gen_password 60)}"
+  : "${IRIS_AUTHENTICATION_TYPE:=local}"
+  : "${INTELOWL_ADMIN_USER:=admin}"
+  : "${INTELOWL_ADMIN_EMAIL:=admin@soc.local}"
+  : "${INTELOWL_DJANGO_SECRET:=$(gen_lower_alnum 50)}"
   : "${MISP_ADMIN_EMAIL:=admin@soc.local}"
   : "${MISP_ORG_NAME:=OneClickSOC}"
   : "${MISP_ADMIN_KEY:=$(gen_password 40)}"          # MISP auth keys are 40 chars
@@ -123,8 +155,6 @@ EOT
   : "${SHUFFLE_OPENSEARCH_PASSWORD:=$(gen_password 24)}"
   : "${GRAFANA_ADMIN_USER:=admin}"
   : "${KEYCLOAK_ADMIN_USER:=admin}"
-  : "${THEHIVE_SECRET:=$(gen_password 64)}"          # Play framework secret
-  : "${CORTEX_SECRET:=$(gen_password 64)}"
 
   if ! is_yes "$SOC_AUTO_PASSWORDS"; then
     ask MISP_ADMIN_EMAIL "MISP admin email" "$MISP_ADMIN_EMAIL"
@@ -139,8 +169,8 @@ EOT
   : "${WAZUH_AGENT_PORT:=1514}"
   : "${WAZUH_ENROLL_PORT:=1515}"
   : "${WAZUH_SYSLOG_PORT:=514}"
-  : "${THEHIVE_PORT:=9000}"
-  : "${CORTEX_PORT:=9001}"
+  : "${IRIS_PORT:=8445}"
+  : "${INTELOWL_PORT:=8001}"
   : "${MISP_HTTP_PORT:=8081}"
   : "${MISP_HTTPS_PORT:=8444}"
   : "${SHUFFLE_HTTP_PORT:=3001}"
@@ -152,8 +182,8 @@ EOT
   if is_yes "$SOC_CUSTOM_PORTS"; then
     ask WAZUH_DASHBOARD_PORT "Wazuh dashboard port" "$WAZUH_DASHBOARD_PORT" valid_port
     ask WAZUH_INDEXER_PORT   "Wazuh indexer port"   "$WAZUH_INDEXER_PORT"   valid_port
-    ask THEHIVE_PORT         "TheHive port"         "$THEHIVE_PORT"         valid_port
-    ask CORTEX_PORT          "Cortex port"          "$CORTEX_PORT"          valid_port
+    ask IRIS_PORT            "DFIR-IRIS port"       "$IRIS_PORT"            valid_port
+    ask INTELOWL_PORT        "IntelOwl port"        "$INTELOWL_PORT"        valid_port
     ask MISP_HTTPS_PORT      "MISP HTTPS port"      "$MISP_HTTPS_PORT"      valid_port
     ask SHUFFLE_HTTP_PORT    "Shuffle port"         "$SHUFFLE_HTTP_PORT"    valid_port
     ask GRAFANA_PORT         "Grafana port"         "$GRAFANA_PORT"         valid_port
@@ -174,24 +204,20 @@ soc_size_heaps() {
   local ram; ram="$(detect_ram_gb)"
   [ "$ram" -gt 0 ] || ram=16
 
+  # Only two JVMs left in this stack: the Wazuh indexer and Shuffle's
+  # OpenSearch. Dropping TheHive, Cortex, Cassandra and Elasticsearch took
+  # four more with them, which is most of why the core profile now fits
+  # comfortably where it used to struggle.
   if   [ "$ram" -ge 32 ]; then
-    : "${WAZUH_INDEXER_HEAP:=4g}"; : "${ELASTICSEARCH_HEAP:=2g}"
-    : "${THEHIVE_HEAP:=2g}";       : "${CORTEX_HEAP:=1g}"
-    : "${CASSANDRA_HEAP:=2G}";     : "${SHUFFLE_OPENSEARCH_HEAP:=1g}"
+    : "${WAZUH_INDEXER_HEAP:=4g}"; : "${SHUFFLE_OPENSEARCH_HEAP:=2g}"
   elif [ "$ram" -ge 24 ]; then
-    : "${WAZUH_INDEXER_HEAP:=3g}"; : "${ELASTICSEARCH_HEAP:=2g}"
-    : "${THEHIVE_HEAP:=1g}";       : "${CORTEX_HEAP:=1g}"
-    : "${CASSANDRA_HEAP:=1G}";     : "${SHUFFLE_OPENSEARCH_HEAP:=1g}"
+    : "${WAZUH_INDEXER_HEAP:=3g}"; : "${SHUFFLE_OPENSEARCH_HEAP:=1g}"
   elif [ "$ram" -ge 16 ]; then
-    : "${WAZUH_INDEXER_HEAP:=2g}"; : "${ELASTICSEARCH_HEAP:=1g}"
-    : "${THEHIVE_HEAP:=1g}";       : "${CORTEX_HEAP:=1g}"
-    : "${CASSANDRA_HEAP:=1G}";     : "${SHUFFLE_OPENSEARCH_HEAP:=512m}"
+    : "${WAZUH_INDEXER_HEAP:=2g}"; : "${SHUFFLE_OPENSEARCH_HEAP:=1g}"
   else
-    : "${WAZUH_INDEXER_HEAP:=1g}"; : "${ELASTICSEARCH_HEAP:=1g}"
-    : "${THEHIVE_HEAP:=768m}";     : "${CORTEX_HEAP:=768m}"
-    : "${CASSANDRA_HEAP:=768M}";   : "${SHUFFLE_OPENSEARCH_HEAP:=512m}"
+    : "${WAZUH_INDEXER_HEAP:=1g}"; : "${SHUFFLE_OPENSEARCH_HEAP:=512m}"
   fi
-  log_info "JVM heaps sized for ${ram} GB RAM (indexer ${WAZUH_INDEXER_HEAP}, ES ${ELASTICSEARCH_HEAP})"
+  log_info "JVM heaps sized for ${ram} GB RAM (Wazuh indexer ${WAZUH_INDEXER_HEAP})"
 }
 
 soc_write_env() {
@@ -211,10 +237,9 @@ soc_write_env() {
   env_comment ""
   env_comment "# --- component versions (bump one at a time, see docs/versions.md) ---"
   env_put WAZUH_VERSION               "${WAZUH_VERSION:-4.14.7}"
-  env_put THEHIVE_VERSION             "${THEHIVE_VERSION:-5.7.3}"
-  env_put CORTEX_VERSION              "${CORTEX_VERSION:-4.0.1}"
-  env_put CASSANDRA_VERSION           "${CASSANDRA_VERSION:-4.1.11}"
-  env_put ELASTICSEARCH_VERSION       "${ELASTICSEARCH_VERSION:-8.19.15}"
+  env_put IRIS_VERSION                "${IRIS_VERSION:-v2.4.29}"
+  env_put INTELOWL_VERSION            "${INTELOWL_VERSION:-v6.7.0}"
+  env_put RABBITMQ_VERSION            "${RABBITMQ_VERSION:-3-management-alpine}"
   env_put MISP_CORE_VERSION           "${MISP_CORE_VERSION:-v2.5.44}"
   env_put MISP_MODULES_VERSION        "${MISP_MODULES_VERSION:-v3.0.9}"
   env_put MARIADB_VERSION             "${MARIADB_VERSION:-10.11}"
@@ -234,8 +259,8 @@ soc_write_env() {
   env_put WAZUH_AGENT_PORT     "$WAZUH_AGENT_PORT"
   env_put WAZUH_ENROLL_PORT    "$WAZUH_ENROLL_PORT"
   env_put WAZUH_SYSLOG_PORT    "$WAZUH_SYSLOG_PORT"
-  env_put THEHIVE_PORT         "$THEHIVE_PORT"
-  env_put CORTEX_PORT          "$CORTEX_PORT"
+  env_put IRIS_PORT            "$IRIS_PORT"
+  env_put INTELOWL_PORT        "$INTELOWL_PORT"
   env_put MISP_HTTP_PORT       "$MISP_HTTP_PORT"
   env_put MISP_HTTPS_PORT      "$MISP_HTTPS_PORT"
   env_put SHUFFLE_HTTP_PORT    "$SHUFFLE_HTTP_PORT"
@@ -246,10 +271,6 @@ soc_write_env() {
   env_comment ""
   env_comment "# --- resource sizing ---"
   env_put WAZUH_INDEXER_HEAP      "$WAZUH_INDEXER_HEAP"
-  env_put ELASTICSEARCH_HEAP      "$ELASTICSEARCH_HEAP"
-  env_put THEHIVE_HEAP            "$THEHIVE_HEAP"
-  env_put CORTEX_HEAP             "$CORTEX_HEAP"
-  env_put CASSANDRA_HEAP          "$CASSANDRA_HEAP"
   env_put SHUFFLE_OPENSEARCH_HEAP "$SHUFFLE_OPENSEARCH_HEAP"
 
   env_comment ""
@@ -263,10 +284,34 @@ soc_write_env() {
   env_put SURICATA_INTERFACE "$SURICATA_INTERFACE"
 
   env_comment ""
-  env_comment "# --- TheHive / Cortex ---"
-  env_put THEHIVE_SECRET       "$THEHIVE_SECRET"
-  env_put CORTEX_SECRET        "$CORTEX_SECRET"
-  env_put CORTEX_JOB_DIRECTORY "${CORTEX_JOB_DIRECTORY:-/tmp/cortex-jobs}"
+  env_comment "# --- DFIR-IRIS (case management) ---"
+  env_comment "# Database passwords must stay free of + / # @ - IRIS builds its"
+  env_comment "# connection URI by string interpolation and will not escape them."
+  env_put IRIS_POSTGRES_USER           "${IRIS_POSTGRES_USER:-postgres}"
+  env_put IRIS_POSTGRES_PASSWORD       "$IRIS_POSTGRES_PASSWORD"
+  env_put IRIS_POSTGRES_ADMIN_USER     "${IRIS_POSTGRES_ADMIN_USER:-raptor}"
+  env_put IRIS_POSTGRES_ADMIN_PASSWORD "$IRIS_POSTGRES_ADMIN_PASSWORD"
+  env_put IRIS_POSTGRES_DB             "${IRIS_POSTGRES_DB:-iris_db}"
+  env_put IRIS_SECRET_KEY              "$IRIS_SECRET_KEY"
+  env_put IRIS_SECURITY_PASSWORD_SALT  "$IRIS_SECURITY_PASSWORD_SALT"
+  env_comment "# Read only when the admin account is first created. Later changes"
+  env_comment "# are ignored - IRIS never re-reads it once the user row exists."
+  env_put IRIS_ADM_USERNAME            "$IRIS_ADM_USERNAME"
+  env_put IRIS_ADM_EMAIL               "$IRIS_ADM_EMAIL"
+  env_put IRIS_ADM_PASSWORD            "$IRIS_ADM_PASSWORD"
+  env_put IRIS_ADM_API_KEY             "$IRIS_ADM_API_KEY"
+  env_put IRIS_AUTHENTICATION_TYPE     "$IRIS_AUTHENTICATION_TYPE"
+
+  env_comment ""
+  env_comment "# --- IntelOwl (enrichment) ---"
+  env_comment "# Deployed as a separate Compose project from vendor/intelowl."
+  env_put INTELOWL_ADMIN_USER     "$INTELOWL_ADMIN_USER"
+  env_put INTELOWL_ADMIN_EMAIL    "$INTELOWL_ADMIN_EMAIL"
+  env_put INTELOWL_ADMIN_PASSWORD "$INTELOWL_ADMIN_PASSWORD"
+  env_put INTELOWL_DB_USER        "${INTELOWL_DB_USER:-intelowl}"
+  env_put INTELOWL_DB_PASSWORD    "$INTELOWL_DB_PASSWORD"
+  env_put INTELOWL_DB_NAME        "${INTELOWL_DB_NAME:-intel_owl_db}"
+  env_put INTELOWL_DJANGO_SECRET  "$INTELOWL_DJANGO_SECRET"
 
   env_comment ""
   env_comment "# --- MISP ---"
@@ -310,8 +355,10 @@ soc_write_credentials() {
   cred_begin
   cred_add "Wazuh dashboard"  "https://${host}:${WAZUH_DASHBOARD_PORT}" "admin" "$WAZUH_INDEXER_PASSWORD"
   cred_add "Wazuh API"        "https://${host}:${WAZUH_API_PORT}"       "wazuh-wui" "$WAZUH_API_PASSWORD"
-  cred_add "TheHive"          "http://${host}:${THEHIVE_PORT}"          "admin@thehive.local" "secret (first-run default - change it immediately)"
-  cred_add "Cortex"           "http://${host}:${CORTEX_PORT}"           "(create on first run)" "(create on first run)"
+  cred_add "DFIR-IRIS"        "https://${host}:${IRIS_PORT}"           "$IRIS_ADM_USERNAME" "$IRIS_ADM_PASSWORD"
+  cred_note "  IRIS API key: $IRIS_ADM_API_KEY"
+  cred_note ""
+  cred_add "IntelOwl"         "http://${host}:${INTELOWL_PORT}"         "$INTELOWL_ADMIN_USER" "$INTELOWL_ADMIN_PASSWORD"
   cred_add "MISP"             "https://${host}:${MISP_HTTPS_PORT}"      "$MISP_ADMIN_EMAIL" "$MISP_ADMIN_PASSWORD"
   cred_note "  MISP API key: $MISP_ADMIN_KEY"
   cred_note ""
@@ -323,11 +370,15 @@ soc_write_credentials() {
     cred_add "Keycloak admin" "http://${host}:${KEYCLOAK_PORT}"         "$KEYCLOAK_ADMIN_USER" "$KEYCLOAK_ADMIN_PASSWORD"
   fi
   cred_note "-------------------------------------------------------------------"
-  cred_note "TheHive ships with admin@thehive.local / secret on first boot."
-  cred_note "Change it before you put anything real in this lab."
+  cred_note "DFIR-IRIS prints the administrator password to its own log on first"
+  cred_note "boot, whether or not you set one. Scrub it once you are in:"
+  cred_note "  ./scripts/logs.sh iris-app | grep create_safe_admin"
   cred_note ""
-  cred_note "Cortex has no default account: open it and create the first"
-  cred_note "superadmin, then an organisation, then a user with the"
-  cred_note "read/analyze/orgadmin roles for TheHive to authenticate as."
+  cred_note "The IRIS admin password above is only applied at FIRST start. If you"
+  cred_note "change it in .env later, IRIS will ignore the change - rotate it in"
+  cred_note "the UI instead."
+  cred_note ""
+  cred_note "IntelOwl issues API tokens per user from the GUI under"
+  cred_note "API Access/Sessions, or via POST /api/auth/apiaccess."
   log_ok "Wrote $CRED_FILE (mode 600)"
 }

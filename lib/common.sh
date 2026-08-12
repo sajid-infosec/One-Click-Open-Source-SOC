@@ -116,6 +116,43 @@ gen_password() {
   printf '\n'
 }
 
+# Like gen_password, but guaranteed to satisfy a mixed-case-plus-digit policy.
+# DFIR-IRIS seeds its default policy at 12 characters with at least one upper,
+# one lower and one digit; a random alphanumeric string almost always passes,
+# and "almost always" is not good enough for an unattended installer.
+gen_password_policy() {
+  local len="${1:-24}" pw tries=0
+  while [ "$tries" -lt 20 ]; do
+    tries=$((tries + 1))
+    pw="$(gen_password "$len")"
+    printf '%s' "$pw" | grep -q '[A-Z]' || continue
+    printf '%s' "$pw" | grep -q '[a-z]' || continue
+    printf '%s' "$pw" | grep -q '[0-9]' || continue
+    printf '%s\n' "$pw"
+    return 0
+  done
+  # Deterministic fallback so we can never loop forever.
+  printf 'Soc%sA1\n' "$(gen_password $((len - 5)))"
+}
+
+# Lowercase alphanumeric only. IntelOwl validates DJANGO_SECRET against
+# ^[a-z0-9!@#$%^&*(-_=+)]{50,}$ and regenerates it if the check fails, which
+# would silently invalidate every session on restart. Sticking to the
+# lowercase-alphanumeric subset satisfies the check and survives being
+# written into .env, YAML and a shell environment without quoting games.
+gen_lower_alnum() {
+  local len="${1:-50}"
+  if have_cmd openssl; then
+    openssl rand -hex "$len" | cut -c1-"$len"
+  elif [ -r /dev/urandom ]; then
+    LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c "$len"
+    printf '\n'
+  else
+    log_warn "No openssl and no /dev/urandom; using a weak secret source."
+    printf 'soc%s\n' "$(date +%s%N)"
+  fi
+}
+
 # Best-effort primary IPv4 of this host, used as the default listen address.
 detect_ip() {
   local ip=""

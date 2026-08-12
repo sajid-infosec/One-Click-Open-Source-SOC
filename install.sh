@@ -9,9 +9,9 @@
 #
 # Two modes:
 #
-#   native  Wazuh, Suricata, TheHive, Cortex, Grafana and Keycloak are
-#           installed as host packages/services, the way you would run them
-#           on a real sensor. MISP and Shuffle run in containers because
+#   native  Wazuh, Suricata, Grafana and Keycloak are installed as host
+#           packages and services, the way you would build a real sensor.
+#           DFIR-IRIS, IntelOwl, MISP and Shuffle run in containers, because
 #           that is the only deployment method their maintainers support.
 #           Debian and Ubuntu only.
 #
@@ -108,13 +108,13 @@ main() {
   export SOC_INSTALL_MODE
   log_ok "Install mode: $SOC_MODE"
 
-  # Docker is needed in both modes - native still uses containers for MISP,
-  # Shuffle and the Cortex analyzers.
+  # Docker is needed in both modes - four of the nine components have no
+  # maintained native packaging anywhere.
   if ! preflight_docker; then
     if [ "$SOC_MODE" = "docker" ]; then
       die "Docker is required for --mode docker."
     fi
-    log_warn "Docker is unavailable. MISP, Shuffle and Cortex analyzers all need it."
+    log_warn "Docker is unavailable. IRIS, IntelOwl, MISP and Shuffle all need it."
     ask_yesno SOC_INSTALL_DOCKER "Install Docker Engine now" "yes"
     if is_yes "$SOC_INSTALL_DOCKER"; then
       soc_install_docker || die "Docker installation failed."
@@ -130,13 +130,15 @@ main() {
   load_env "$ENV_FILE"
 
   if [ "$SOC_MODE" = "docker" ]; then
-    preflight_ports "$WAZUH_DASHBOARD_PORT" "$WAZUH_INDEXER_PORT" "$THEHIVE_PORT" \
-                    "$CORTEX_PORT" "$MISP_HTTPS_PORT" "$GRAFANA_PORT" "$KEYCLOAK_PORT" || true
-    soc_generate_certs   || die "Certificate generation failed."
+    preflight_ports "$WAZUH_DASHBOARD_PORT" "$WAZUH_INDEXER_PORT" "$IRIS_PORT" \
+                    "$INTELOWL_PORT" "$MISP_HTTPS_PORT" "$GRAFANA_PORT" "$KEYCLOAK_PORT" || true
+    soc_generate_certs        || die "Certificate generation failed."
     soc_render_internal_users || die "Could not prepare indexer users."
+    soc_generate_iris_cert    || die "IRIS certificate generation failed."
     soc_render_keycloak_realm
     soc_pull_images
-    soc_stack_up         || die "Stack failed to start."
+    soc_stack_up              || die "Stack failed to start."
+    soc_intelowl_up           || log_warn "IntelOwl did not come up cleanly; the rest of the stack is unaffected."
     soc_wait_for_stack
   else
     # shellcheck source=linux/native-install.sh

@@ -5,7 +5,7 @@ COMPOSE := docker compose --env-file ../.env
 DOCKER_DIR := docker
 
 .PHONY: help install install-core status start stop restart logs ps pull \
-        lint validate clean uninstall sync-intel link-cortex
+        lint validate clean uninstall sync-intel link-intelowl connect-wazuh
 
 help: ## Show this help
 	@echo "One Click Open Source SOC"
@@ -39,7 +39,7 @@ stop: ## Stop the lab, keep data
 
 restart: stop start ## Stop then start
 
-logs: ## Follow logs (make logs S=thehive)
+logs: ## Follow logs (make logs S=iris-app, or S=intelowl)
 	@./scripts/logs.sh $(S)
 
 ps: ## docker compose ps
@@ -51,8 +51,11 @@ pull: ## Pull the latest pinned images
 sync-intel: ## Refresh Wazuh CDB lists from MISP
 	@./scripts/sync-misp-to-wazuh.sh
 
-link-cortex: ## Wire Cortex into TheHive
-	@./scripts/link-thehive-cortex.sh
+link-intelowl: ## Wire IntelOwl into DFIR-IRIS
+	@./scripts/link-iris-intelowl.sh
+
+connect-wazuh: ## Forward Wazuh alerts into DFIR-IRIS
+	@./scripts/connect-wazuh-iris.sh
 
 lint: ## shellcheck every shell script
 	@shellcheck -x -S warning install.sh install-macos.sh lib/*.sh linux/*.sh scripts/*.sh \

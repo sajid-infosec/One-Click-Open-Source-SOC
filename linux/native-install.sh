@@ -9,15 +9,21 @@
 #   Wazuh      official all-in-one installer - this is how you would build a
 #              real manager, and agents enrol against it directly
 #   Suricata   OISF PPA - needs a real interface to be worth anything
-#   TheHive    StrangeBee .deb + Cassandra + Elasticsearch
-#   Cortex     StrangeBee .deb, shares the Elasticsearch instance
 #   Grafana    official apt repo
 #   Keycloak   official Quarkus tarball + a systemd unit
 #
+#   DFIR-IRIS  containers. Upstream ships docker-compose and nothing else,
+#              and the app expects its own image layout.
+#   IntelOwl   containers. Django + Celery + uwsgi + nginx; upstream has no
+#              native packaging and does not want one.
 #   MISP       containers. There is no maintained native package; the
 #              upstream INSTALL script is a 2000-line monolith that
 #              pins its own PHP stack. MISP's own recommendation is Docker.
 #   Shuffle    containers. Upstream ships docker-compose and nothing else.
+#
+# Four of nine in containers is not a cop-out, it is what upstream supports.
+# Faking native installs for projects that do not ship them is how you get an
+# installer that works once on the author's laptop and nowhere else.
 #
 # Every step is idempotent and every failure is recorded rather than fatal,
 # so one broken component does not cost you the other eight.
@@ -49,11 +55,8 @@ soc_native_install() {
   if [ "${SOC_PROFILE:-full}" = "full" ]; then
     soc_native_suricata     || _soc_fail "Suricata"
   fi
-  soc_native_java           || _soc_fail "Java"
-  soc_native_cassandra      || _soc_fail "Cassandra"
-  soc_native_elasticsearch  || _soc_fail "Elasticsearch"
-  soc_native_thehive        || _soc_fail "TheHive"
-  soc_native_cortex         || _soc_fail "Cortex"
+  soc_native_iris           || _soc_fail "DFIR-IRIS"
+  soc_native_intelowl       || _soc_fail "IntelOwl"
   soc_native_misp           || _soc_fail "MISP"
   if [ "${SOC_PROFILE:-full}" = "full" ]; then
     soc_native_shuffle      || _soc_fail "Shuffle"
@@ -226,240 +229,19 @@ PY
   log_ok "Suricata alerts now flow into Wazuh"
 }
 
-# --- Java -------------------------------------------------------------------
+# --- DFIR-IRIS (containers) -------------------------------------------------
 
-soc_native_java() {
-  log_step "Java runtime"
-  # TheHive 5.7 and Cortex 4 are built for Java 11.
-  if java -version 2>&1 | grep -q '"11\.'; then
-    log_skip "Java 11 already present"
-    return 0
-  fi
-  _soc_apt install -qq openjdk-11-jre-headless >>"$LOG_FILE" 2>&1 || {
-    log_warn "openjdk-11-jre-headless unavailable; trying openjdk-17"
-    _soc_apt install -qq openjdk-17-jre-headless >>"$LOG_FILE" 2>&1 || return 1
-  }
-  log_ok "Java installed: $(java -version 2>&1 | head -1)"
+soc_native_iris() {
+  log_step "DFIR-IRIS (containers - upstream ships docker-compose only)"
+  soc_generate_iris_cert || return 1
+  soc_compose up -d iris-db iris-rabbitmq iris-app iris-worker iris-nginx >>"$LOG_FILE" 2>&1 || return 1
+  log_ok "IRIS starting on https://${SOC_HOST}:${IRIS_PORT:-8445}"
 }
 
-# --- Cassandra --------------------------------------------------------------
+# --- IntelOwl (containers) --------------------------------------------------
 
-soc_native_cassandra() {
-  log_step "Cassandra (TheHive graph store)"
-
-  if systemctl is-active --quiet cassandra 2>/dev/null; then
-    log_skip "Cassandra is already running"
-    return 0
-  fi
-
-  if ! have_cmd cassandra; then
-    curl -fsSL https://downloads.apache.org/cassandra/KEYS \
-      | gpg --dearmor -o /usr/share/keyrings/cassandra-archive.gpg 2>/dev/null || return 1
-    echo "deb [signed-by=/usr/share/keyrings/cassandra-archive.gpg] https://debian.cassandra.apache.org 41x main" \
-      >/etc/apt/sources.list.d/cassandra.list
-    _soc_apt update -qq >/dev/null 2>&1 || true
-    _soc_apt install -qq cassandra >>"$LOG_FILE" 2>&1 || return 1
-  fi
-
-  # TheHive expects the cluster name it was told about.
-  if [ -f /etc/cassandra/cassandra.yaml ]; then
-    sed_i "s/^cluster_name:.*/cluster_name: 'thp'/" /etc/cassandra/cassandra.yaml
-    sed_i "s/^listen_address:.*/listen_address: 127.0.0.1/" /etc/cassandra/cassandra.yaml
-    sed_i "s/^rpc_address:.*/rpc_address: 127.0.0.1/" /etc/cassandra/cassandra.yaml
-    sed_i "s/- seeds:.*/- seeds: \"127.0.0.1:7000\"/" /etc/cassandra/cassandra.yaml
-  fi
-  # Cassandra refuses to start with a cluster_name mismatch against old data.
-  systemctl stop cassandra >/dev/null 2>&1 || true
-  rm -rf /var/lib/cassandra/data/system/* 2>/dev/null || true
-
-  _soc_service_enable cassandra || return 1
-  wait_for_port 127.0.0.1 9042 180 "Cassandra" || log_warn "Cassandra is slow to start; TheHive may need a restart."
-  log_ok "Cassandra running"
-}
-
-# --- Elasticsearch ----------------------------------------------------------
-
-soc_native_elasticsearch() {
-  log_step "Elasticsearch (TheHive + Cortex index)"
-
-  if systemctl is-active --quiet elasticsearch 2>/dev/null; then
-    log_skip "Elasticsearch is already running"
-    return 0
-  fi
-
-  if [ ! -d /usr/share/elasticsearch ]; then
-    curl -fsSL https://artifacts.elastic.co/GPG-KEY-elasticsearch \
-      | gpg --dearmor -o /usr/share/keyrings/elasticsearch-keyring.gpg 2>/dev/null || return 1
-    echo "deb [signed-by=/usr/share/keyrings/elasticsearch-keyring.gpg] https://artifacts.elastic.co/packages/8.x/apt stable main" \
-      >/etc/apt/sources.list.d/elastic-8.x.list
-    _soc_apt update -qq >/dev/null 2>&1 || true
-    _soc_apt install -qq elasticsearch >>"$LOG_FILE" 2>&1 || return 1
-  fi
-
-  # Lab posture: single node, security off, bound to loopback. Do not copy
-  # this into anything reachable from a network you do not control.
-  cat >/etc/elasticsearch/elasticsearch.yml <<EOF
-cluster.name: soc
-node.name: soc-node-1
-network.host: 127.0.0.1
-http.port: 9200
-discovery.type: single-node
-xpack.security.enabled: false
-xpack.security.enrollment.enabled: false
-path.data: /var/lib/elasticsearch
-path.logs: /var/log/elasticsearch
-EOF
-
-  mkdir -p /etc/elasticsearch/jvm.options.d
-  cat >/etc/elasticsearch/jvm.options.d/soc.options <<EOF
--Xms${ELASTICSEARCH_HEAP:-1g}
--Xmx${ELASTICSEARCH_HEAP:-1g}
-EOF
-
-  _soc_service_enable elasticsearch || return 1
-  wait_for_port 127.0.0.1 9200 180 "Elasticsearch" || log_warn "Elasticsearch is slow to start."
-  log_ok "Elasticsearch running on 127.0.0.1:9200"
-}
-
-# --- TheHive ----------------------------------------------------------------
-
-# StrangeBee retired their APT repo; packages are direct downloads now, with
-# a manifest.json to resolve the current build. Resolve at runtime so a patch
-# release upstream does not break this script.
-_soc_strangebee_deb_url() {
-  local product="$1" series="$2" version="$3"
-  local host="${product}.download.strangebee.com"
-  local url=""
-  if have_cmd jq; then
-    url="$(curl -fsSL --max-time 30 "https://${host}/manifest.json" 2>/dev/null \
-      | jq -r --arg p "$product" --arg s "$series" \
-        '.products[$p].latest_by_version[$s].deb.url // empty' 2>/dev/null)"
-  fi
-  [ -z "$url" ] && url="https://${host}/${series}/deb/${product}_${version}-1_all.deb"
-  printf '%s\n' "$url"
-}
-
-soc_native_thehive() {
-  log_step "TheHive"
-
-  if systemctl is-active --quiet thehive 2>/dev/null; then
-    log_skip "TheHive is already running"
-    return 0
-  fi
-
-  local version="${THEHIVE_VERSION:-5.7.3}"
-  local series="${version%.*}"
-  local url; url="$(_soc_strangebee_deb_url thehive "$series" "$version")"
-  local deb; deb="$(mktemp --suffix=.deb)"
-
-  log_info "Downloading $url"
-  if ! curl -fsSL --max-time 300 "$url" -o "$deb"; then
-    log_error "Download failed. Check https://docs.strangebee.com/thehive/installation/thehive-packages/"
-    rm -f "$deb"; return 1
-  fi
-  _soc_apt install -qq "$deb" >>"$LOG_FILE" 2>&1 || { rm -f "$deb"; return 1; }
-  rm -f "$deb"
-
-  install -d -o thehive -g thehive /opt/thp/thehive/files 2>/dev/null || true
-
-  cat >/etc/thehive/application.conf <<EOF
-# Generated by One Click Open Source SOC. Edit freely - the installer will
-# not overwrite this file on a re-run.
-db.janusgraph {
-  storage.backend = cql
-  storage.hostname = ["127.0.0.1"]
-  storage.cql.cluster-name = thp
-  storage.cql.keyspace = thehive
-}
-
-storage {
-  provider = localfs
-  localfs.location = /opt/thp/thehive/files
-}
-
-index.search {
-  backend = elasticsearch
-  hostname = ["127.0.0.1"]
-  index-name = thehive
-}
-
-http.address = 0.0.0.0
-http.port = ${THEHIVE_PORT:-9000}
-
-play.http.secret.key = "${THEHIVE_SECRET}"
-
-# Cortex is linked after first run - see scripts/link-thehive-cortex.sh
-EOF
-  chown root:thehive /etc/thehive/application.conf 2>/dev/null || true
-  chmod 640 /etc/thehive/application.conf
-
-  _soc_service_enable thehive || return 1
-  log_ok "TheHive on port ${THEHIVE_PORT:-9000}"
-}
-
-# --- Cortex -----------------------------------------------------------------
-
-soc_native_cortex() {
-  log_step "Cortex"
-
-  if systemctl is-active --quiet cortex 2>/dev/null; then
-    log_skip "Cortex is already running"
-    return 0
-  fi
-
-  local version="${CORTEX_VERSION:-4.0.1}"
-  local series="${version%.*}"
-  local url; url="$(_soc_strangebee_deb_url cortex "$series" "$version")"
-  local deb; deb="$(mktemp --suffix=.deb)"
-
-  log_info "Downloading $url"
-  if ! curl -fsSL --max-time 300 "$url" -o "$deb"; then
-    log_error "Download failed. Check https://docs.strangebee.com/cortex/installation-and-configuration/"
-    rm -f "$deb"; return 1
-  fi
-  _soc_apt install -qq "$deb" >>"$LOG_FILE" 2>&1 || { rm -f "$deb"; return 1; }
-  rm -f "$deb"
-
-  local jobdir="${CORTEX_JOB_DIRECTORY:-/opt/cortex/jobs}"
-  mkdir -p "$jobdir"
-  chmod 777 "$jobdir"
-
-  cat >/etc/cortex/application.conf <<EOF
-# Generated by One Click Open Source SOC.
-search {
-  index = cortex
-  uri = "http://127.0.0.1:9200"
-}
-
-analyzer {
-  urls = ["https://download.thehive-project.org/analyzers.json"]
-}
-responder {
-  urls = ["https://download.thehive-project.org/responders.json"]
-}
-
-job {
-  runner = [docker]
-  directory = "${jobdir}"
-}
-
-http.address = 0.0.0.0
-http.port = ${CORTEX_PORT:-9001}
-
-play.http.secret.key = "${CORTEX_SECRET}"
-
-auth {
-  provider = [local]
-}
-EOF
-  chown root:cortex /etc/cortex/application.conf 2>/dev/null || true
-  chmod 640 /etc/cortex/application.conf
-
-  # Analyzers are containers, so the cortex user needs the docker socket.
-  usermod -aG docker cortex 2>/dev/null || log_warn "Could not add 'cortex' to the docker group; analyzers will fail."
-
-  _soc_service_enable cortex || return 1
-  log_ok "Cortex on port ${CORTEX_PORT:-9001}"
+soc_native_intelowl() {
+  soc_intelowl_up || return 1
 }
 
 # --- MISP (containers) ------------------------------------------------------
@@ -543,7 +325,8 @@ soc_native_keycloak() {
   local version="${KEYCLOAK_VERSION:-26.7.1}"
   local home="/opt/keycloak"
 
-  # Keycloak 26 wants Java 17+; TheHive pinned us to 11, so install both.
+  # Keycloak 26 needs Java 17 or newer. Nothing else on the native path needs
+  # a JVM any more, so this is the only Java install left.
   if ! ls /usr/lib/jvm/java-21-openjdk* >/dev/null 2>&1; then
     _soc_apt install -qq openjdk-21-jre-headless >>"$LOG_FILE" 2>&1 \
       || _soc_apt install -qq openjdk-17-jre-headless >>"$LOG_FILE" 2>&1 \

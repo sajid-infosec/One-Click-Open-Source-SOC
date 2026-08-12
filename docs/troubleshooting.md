@@ -9,8 +9,8 @@ Start here: `install.log` in the repo root has the full transcript, and
 
 ### Containers exit immediately, or the indexer restarts in a loop
 
-Almost always memory. Four JVMs plus Cassandra plus MariaDB is genuinely
-heavy.
+Almost always memory. Two JVMs plus five databases is still heavy, even
+after dropping Cassandra and Elasticsearch.
 
 ```bash
 docker stats --no-stream
@@ -23,8 +23,8 @@ docker inspect soc-wazuh-indexer --format '{{.State.OOMKilled}}'
    On WSL2, `%UserProfile%\.wslconfig` → `[wsl2]` / `memory=24GB`, then
    `wsl --shutdown`.
 2. Re-run with `--profile core`.
-3. Shrink the heaps in `.env` — `WAZUH_INDEXER_HEAP`, `ELASTICSEARCH_HEAP`,
-   `CASSANDRA_HEAP` — then `./scripts/start.sh`.
+3. Shrink the heaps in `.env` — `WAZUH_INDEXER_HEAP` and
+   `SHUFFLE_OPENSEARCH_HEAP` — then `./scripts/start.sh`.
 
 ### `max virtual memory areas vm.max_map_count [65530] is too low`
 
@@ -90,44 +90,101 @@ docker exec soc-wazuh-manager /var/ossec/bin/wazuh-control status
 If `wazuh-apid` is not running, the usual cause is the manager failing to
 reach the indexer — fix that first.
 
-### TheHive: "Index not found" or it hangs on startup
+### DFIR-IRIS: browser refuses to connect / certificate error
 
-TheHive needs both Cassandra and Elasticsearch healthy *before* it starts.
-Compose enforces this with healthchecks, but a slow first boot can still
-time out.
+Two different problems that look alike.
 
-```bash
-docker restart soc-thehive
-./scripts/logs.sh thehive
-```
-
-If Cassandra never goes healthy, its cluster name probably disagrees with
-existing data:
+If the browser says the certificate is **expired**, you are somehow using
+the one upstream ships — it expired on 9 December 2022. Regenerate:
 
 ```bash
-docker compose down
-docker volume rm soc_cassandra_data
-docker compose up -d
+rm -rf docker/config/iris/certificates/web_certificates
+SOC_RESET=1 ./install-macos.sh -y      # or: sudo ./install.sh -y
 ```
 
-### Cortex: analyzers fail with "Cannot connect to Docker daemon"
+If it says **untrusted** or **self-signed**, that is expected. Accept it, or
+import `docker/config/iris/certificates/rootCA/irisRootCACert.pem` into your
+trust store.
 
-Cortex runs each analyzer as a container and needs the Docker socket.
+### DFIR-IRIS: app container restarts, or 500 on every page
 
-Container mode: the socket is mounted; check it exists on the host.
-
-Native mode: the `cortex` user must be in the `docker` group.
+Check the database first — the app cannot start without it:
 
 ```bash
-sudo usermod -aG docker cortex && sudo systemctl restart cortex
+./scripts/logs.sh iris-db
+./scripts/logs.sh iris-app
 ```
 
-### Cortex: "no analyzers available"
+`could not translate host name` or an authentication failure means the
+Postgres password is the problem. IRIS builds its connection URI by plain
+string interpolation, so a password containing `+ / # @` breaks it. The
+installer regenerates such passwords automatically; if you edited `.env` by
+hand, use alphanumerics only.
 
-Cortex fetches its catalogue from the internet on first start. Behind a proxy
-or offline, that fails silently. Check
-**Organisation → Analyzers** — if the list is empty, `./scripts/logs.sh cortex`
-will show the fetch error.
+If you changed a Postgres password after the first run, the database still
+has the old one. Either set it back, or wipe and start over:
+
+```bash
+cd docker && docker compose down
+docker volume rm soc_iris_db
+cd .. && sudo ./install.sh -y
+```
+
+That deletes every case and alert.
+
+### DFIR-IRIS: I do not know the admin password
+
+It is in `credentials.txt`, and IRIS also logs it at first boot:
+
+```bash
+./scripts/logs.sh iris-app | grep create_safe_admin
+```
+
+Note that `IRIS_ADM_PASSWORD` in `.env` is read **only** when the account is
+first created. Changing it later does nothing — rotate the password in the
+UI instead.
+
+### IntelOwl: 500 errors right after install
+
+Expected for the first few minutes. The uwsgi entrypoint runs a long chain
+of Django migrations before serving; upstream sets the healthcheck start
+period to 300 seconds for exactly this reason.
+
+```bash
+docker inspect intelowl_uwsgi --format '{{.State.Health.Status}}'
+./scripts/logs.sh intelowl
+```
+
+Wait for `healthy`, then reload.
+
+### IntelOwl: cannot log in / no admin account
+
+The installer creates the superuser after migrations finish. If that timed
+out, create it yourself:
+
+```bash
+docker exec -ti intelowl_uwsgi python3 manage.py createsuperuser
+```
+
+### IntelOwl: analyzers all fail
+
+Most likely they need API keys you have not set. Check the job's report —
+IntelOwl names the missing secret. Configure keys under **Plugins → Plugin
+config**, or disable the analyzers you cannot feed.
+
+The other common cause is no outbound internet from the container.
+
+### IntelOwl: containers missing entirely
+
+IntelOwl is a **separate Compose project**, cloned into `vendor/intelowl/`.
+If that directory is missing, nothing will start:
+
+```bash
+ls vendor/intelowl/docker/default.yml
+./scripts/start.sh
+```
+
+To re-fetch it, delete `vendor/` and re-run the installer.
 
 ### Shuffle: frontend loads, workflows never execute
 
@@ -175,7 +232,7 @@ Or import by hand from the admin console: **Realms → Create → Browse** →
 Something else owns it.
 
 ```bash
-sudo ss -ltnp | grep -E ':(8443|9200|9000|9001|8444|3000|3001|8082)'
+sudo ss -ltnp | grep -E ':(8443|9200|8445|8001|8444|3000|3001|8082)'
 ```
 
 Change the number in `.env` and `./scripts/start.sh`. Port 514/udp is a
@@ -220,6 +277,7 @@ Open an issue with:
 
 - OS and version, `docker version`
 - install mode and profile (top of `.env`)
+- whether the problem is in the main stack or the IntelOwl project
 - the last 50 lines of `install.log`
 - `./scripts/status.sh` output
 - `docker compose --profile full ps` from the `docker/` directory

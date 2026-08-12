@@ -2,8 +2,9 @@
 # Follow logs for one service, or all of them.
 #
 #   ./scripts/logs.sh                 everything, last 100 lines, follow
-#   ./scripts/logs.sh thehive         one service
-#   ./scripts/logs.sh wazuh.manager   dotted names work too
+#   ./scripts/logs.sh iris-app        one service
+#   ./scripts/logs.sh wazuh.manager    dotted names work too
+#   ./scripts/logs.sh intelowl         all of IntelOwl (separate project)
 set -o pipefail
 
 SOC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,7 +26,7 @@ TAIL="${TAIL:-100}"
 # On a native install, some services are systemd units rather than containers.
 if [ "${SOC_INSTALL_MODE:-docker}" = "native" ] && [ -n "$SERVICE" ]; then
   case "$SERVICE" in
-    wazuh*|suricata|cassandra|elasticsearch|thehive|cortex|grafana*|keycloak)
+    wazuh*|suricata|grafana*|keycloak)
       unit="$SERVICE"
       [ "$SERVICE" = "grafana" ] && unit="grafana-server"
       if systemctl list-unit-files "${unit}.service" >/dev/null 2>&1; then
@@ -34,6 +35,19 @@ if [ "${SOC_INSTALL_MODE:-docker}" = "native" ] && [ -n "$SERVICE" ]; then
       ;;
   esac
 fi
+
+# IntelOwl is a separate Compose project. These are shell functions, so they
+# are called and exited rather than exec'd.
+case "$SERVICE" in
+  intelowl)
+    soc_intelowl_compose logs --tail "$TAIL" -f
+    exit $?
+    ;;
+  intelowl-*|intelowl_*)
+    soc_intelowl_compose logs --tail "$TAIL" -f "${SERVICE#intelowl?}"
+    exit $?
+    ;;
+esac
 
 if [ -n "$SERVICE" ]; then
   # shellcheck disable=SC2046

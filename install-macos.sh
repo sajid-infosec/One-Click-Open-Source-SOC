@@ -7,9 +7,9 @@
 #   ./install-macos.sh --profile core lighter stack for a 16 GB laptop
 #
 # macOS runs the whole stack in Docker Desktop. There is no native path
-# here and that is not a shortcut: Wazuh's indexer, TheHive and MISP have no
-# supported macOS packages, so a "native" macOS install would be a pile of
-# Homebrew formulae nobody upstream tests.
+# here and that is not a shortcut: Wazuh's indexer, DFIR-IRIS, IntelOwl and
+# MISP have no supported macOS packages, so a "native" macOS install would
+# be a pile of Homebrew formulae nobody upstream tests.
 #
 # No sudo required. Everything lives in Docker Desktop's VM.
 # ===========================================================================
@@ -47,8 +47,8 @@ Before you start
   2. Docker Desktop > Settings > Resources
        Memory  16 GB or more for --profile full (24 GB is comfortable)
        Disk    60 GB or more
-  3. Apple Silicon: Settings > General > "Use Rosetta for x86_64/amd64
-     emulation" - Cortex has no arm64 image.
+  3. Apple Silicon: most images here are multi-arch. If one is not, enable
+     Settings > General > "Use Rosetta for x86_64/amd64 emulation".
 EOT
 }
 
@@ -105,14 +105,16 @@ EOT
   SOC_INSTALL_MODE=docker
   export SOC_INSTALL_MODE
 
-  preflight_ports "$WAZUH_DASHBOARD_PORT" "$WAZUH_INDEXER_PORT" "$THEHIVE_PORT" \
-                  "$CORTEX_PORT" "$MISP_HTTPS_PORT" "$GRAFANA_PORT" "$KEYCLOAK_PORT" || true
+  preflight_ports "$WAZUH_DASHBOARD_PORT" "$WAZUH_INDEXER_PORT" "$IRIS_PORT" \
+                  "$INTELOWL_PORT" "$MISP_HTTPS_PORT" "$GRAFANA_PORT" "$KEYCLOAK_PORT" || true
 
   soc_generate_certs        || die "Certificate generation failed."
   soc_render_internal_users || die "Could not prepare indexer users."
+  soc_generate_iris_cert    || die "IRIS certificate generation failed."
   soc_render_keycloak_realm
   soc_pull_images
   soc_stack_up              || die "Stack failed to start."
+  soc_intelowl_up           || log_warn "IntelOwl did not come up cleanly; the rest of the stack is unaffected."
   soc_wait_for_stack
 
   soc_write_credentials

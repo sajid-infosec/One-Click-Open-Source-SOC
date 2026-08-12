@@ -19,8 +19,16 @@ docker/config/wazuh_indexer_ssl_certs/
 # Rendered from templates at install time
 docker/config/wazuh_indexer/internal_users.yml
 docker/config/keycloak/soc-realm.json
-docker/config/thehive/application.conf
 docker/docker-compose.override.yml
+
+# DFIR-IRIS PKI - generated per install, because the certificate upstream
+# ships expired in December 2022
+docker/config/iris/certificates/rootCA/*.pem
+docker/config/iris/certificates/web_certificates/*.pem
+docker/config/iris/certificates/**/*.srl
+
+# IntelOwl source checkout, cloned at a pinned tag by the installer
+vendor/
 
 # Wazuh all-in-one installer artefacts (native mode)
 wazuh-install-files/
@@ -36,3 +44,7 @@ Thumbs.db
 .vscode/
 *.swp
 *~
+
+# Python bytecode
+__pycache__/
+*.py[cod]

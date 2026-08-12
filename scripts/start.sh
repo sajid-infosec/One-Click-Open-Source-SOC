@@ -17,7 +17,7 @@ preflight_docker || die "Docker is not reachable."
 
 if [ "${SOC_INSTALL_MODE:-docker}" = "native" ]; then
   log_step "Host services"
-  for unit in wazuh-indexer wazuh-manager wazuh-dashboard cassandra elasticsearch thehive cortex suricata grafana-server keycloak; do
+  for unit in wazuh-indexer wazuh-manager wazuh-dashboard suricata grafana-server keycloak; do
     systemctl list-unit-files "${unit}.service" >/dev/null 2>&1 || continue
     systemctl cat "${unit}.service" >/dev/null 2>&1 || continue
     if systemctl start "$unit" >/dev/null 2>&1; then log_ok "$unit"; else log_warn "$unit did not start"; fi
@@ -26,4 +26,6 @@ fi
 
 log_step "Containers"
 soc_stack_up
+soc_intelowl_compose up -d >/dev/null 2>&1 && log_ok "IntelOwl started" \
+  || log_warn "IntelOwl did not start - check vendor/intelowl exists."
 log_ok "Run ./scripts/status.sh in a minute or two."
